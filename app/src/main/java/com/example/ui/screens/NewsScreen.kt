@@ -1,23 +1,25 @@
 package com.example.ui.screens
 
+import android.content.Intent
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
-import androidx.compose.material.icons.outlined.*
+import androidx.compose.material.icons.outlined.Campaign
+import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
-import android.content.Intent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -39,12 +41,19 @@ fun NewsScreen(viewModel: StudyViewModel) {
     val unreadCount by viewModel.unreadNewsCount.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
+    // Auto-read immediately whenever the Notification panel is open
+    LaunchedEffect(unreadCount) {
+        if (unreadCount > 0) {
+            viewModel.markAllNewsAsRead(showFeedback = false)
+        }
+    }
+
     Scaffold(
-        containerColor = Slate50,
+        containerColor = Color.White,
         topBar = {
             AppTopBar(
-                title = "Notifications & Updates",
-                subtitle = if (unreadCount > 0) "$unreadCount New Notifications" else "Official Announcements & Alerts",
+                title = "Notifications",
+                subtitle = "${newsList.size} Updates",
                 showBackButton = true,
                 onBackClick = { viewModel.navigateBack() },
                 viewModel = viewModel
@@ -54,416 +63,284 @@ fun NewsScreen(viewModel: StudyViewModel) {
             GeometricBottomNavigation(viewModel = viewModel, currentScreen = Screen.NEWS)
         }
     ) { innerPadding ->
-        LazyColumn(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-            contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp)
+                .background(Color.White)
         ) {
-            // Header Action Banner: Online Sync & Mark All Read
-            item {
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = if (isOnline) Color.White else Color(0xFFFEF3C7),
-                    border = androidx.compose.foundation.BorderStroke(
-                        1.dp,
-                        if (isOnline) Slate200 else Color(0xFFFDE68A)
-                    ),
-                    modifier = Modifier.fillMaxWidth()
+            // Slim borderless live-sync strip
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(if (isOnline) Slate50 else Color(0xFFFFFBEB))
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
                 ) {
-                    Row(
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(if (isOnline) Emerald600 else Color(0xFFD97706))
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (isOnline) {
+                            if (isSyncing) "Syncing updates..." else "Live updates"
+                        } else {
+                            "Offline • Saved updates"
+                        },
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 11.5.sp,
+                            color = if (isOnline) Slate600 else Color(0xFF92400E)
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                if (isOnline) {
+                    IconButton(
+                        onClick = { viewModel.syncWithFirebase() },
+                        enabled = !isSyncing,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .testTag("sync_news_button")
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(if (isOnline) Emerald600 else Color(0xFFD97706))
+                        if (isSyncing) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(15.dp),
+                                strokeWidth = 2.dp,
+                                color = Emerald600
                             )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = if (isOnline) {
-                                    if (isSyncing) "Syncing with cloud..." else "Live Cloud Sync Active"
-                                } else {
-                                    "Offline: Viewing saved updates"
-                                },
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 12.sp,
-                                    color = if (isOnline) Slate700 else Color(0xFF92400E)
-                                )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.Sync,
+                                contentDescription = "Sync notifications",
+                                tint = Emerald600,
+                                modifier = Modifier.size(18.dp)
                             )
-                        }
-
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (unreadCount > 0) {
-                                TextButton(
-                                    onClick = { viewModel.markAllNewsAsRead() },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                    modifier = Modifier.testTag("mark_all_read_button")
-                                ) {
-                                    Text(
-                                        text = "Mark read",
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = FontWeight.Bold,
-                                            color = Emerald600,
-                                            fontSize = 11.sp
-                                        )
-                                    )
-                                }
-                            }
-
-                            if (isOnline) {
-                                IconButton(
-                                    onClick = { viewModel.syncWithFirebase() },
-                                    enabled = !isSyncing,
-                                    modifier = Modifier
-                                        .size(32.dp)
-                                        .testTag("sync_news_button")
-                                        .background(Slate100, CircleShape)
-                                ) {
-                                    if (isSyncing) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(16.dp),
-                                            strokeWidth = 2.dp,
-                                            color = Emerald600
-                                        )
-                                    } else {
-                                        Icon(
-                                            imageVector = Icons.Default.Sync,
-                                            contentDescription = "Sync",
-                                            tint = Emerald600,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                }
-                            }
                         }
                     }
                 }
             }
 
+            HorizontalDivider(color = Slate100, thickness = 1.dp)
+
             if (newsList.isEmpty()) {
-                item {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 50.dp),
-                        contentAlignment = Alignment.Center
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(32.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
                     ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
+                        Box(
+                            modifier = Modifier
+                                .size(60.dp)
+                                .clip(CircleShape)
+                                .background(Slate100),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(64.dp)
-                                    .clip(CircleShape)
-                                    .background(Slate200),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Campaign,
-                                    contentDescription = null,
-                                    tint = Slate500,
-                                    modifier = Modifier.size(32.dp)
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Text(
-                                text = "No Notifications Yet",
-                                style = MaterialTheme.typography.titleMedium.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    color = Slate700
-                                )
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = "Important announcements and updates will appear here.",
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    color = Slate400,
-                                    fontSize = 12.sp
-                                )
+                            Icon(
+                                imageVector = Icons.Outlined.Campaign,
+                                contentDescription = null,
+                                tint = Slate500,
+                                modifier = Modifier.size(28.dp)
                             )
                         }
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = "No Notifications Yet",
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontWeight = FontWeight.Bold,
+                                color = Slate800
+                            )
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Important announcements and updates will appear here.",
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                color = Slate500,
+                                fontSize = 12.sp
+                            )
+                        )
                     }
                 }
             } else {
-                items(newsList, key = { it.id }) { item ->
-                    val isPinned = pinnedIds.contains(item.id)
-                    val notifType = item.notificationType.ifBlank { item.category }
-                    val (categoryColor, categoryBg, categoryIcon) = when (notifType) {
-                        "System Notify" -> Triple(Color(0xFF7C3AED), Color(0xFFF3E8FF), Icons.Default.Dns)
-                        "Alerts" -> Triple(Color(0xFFDC2626), Color(0xFFFEE2E2), Icons.Default.WarningAmber)
-                        "Others" -> Triple(Color(0xFF2563EB), Color(0xFFDBEAFE), Icons.Default.Campaign)
-                        else -> Triple(Emerald700, Emerald100, Icons.Default.School) // Students Notify
-                    }
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 24.dp)
+                ) {
+                    itemsIndexed(newsList, key = { _, item -> item.id }) { index, item ->
+                        val isPinned = pinnedIds.contains(item.id)
+                        val notifType = item.notificationType.ifBlank { item.category }
+                        val (categoryColor, categoryBg, categoryIcon) = when (notifType) {
+                            "System Notify" -> Triple(Color(0xFF7C3AED), Color(0xFFF3E8FF), Icons.Default.Dns)
+                            "Alerts" -> Triple(Color(0xFFDC2626), Color(0xFFFEE2E2), Icons.Default.WarningAmber)
+                            "Others" -> Triple(Color(0xFF2563EB), Color(0xFFDBEAFE), Icons.Default.Campaign)
+                            else -> Triple(Emerald700, Emerald100, Icons.Default.School)
+                        }
 
-                    Surface(
-                        onClick = { viewModel.markNewsAsRead(item.id) },
-                        shape = RoundedCornerShape(24.dp),
-                        color = Color.White,
-                        shadowElevation = if (isPinned) 4.dp else if (item.isUnread) 3.dp else 1.dp,
-                        border = androidx.compose.foundation.BorderStroke(
-                            if (isPinned) 1.5.dp else if (item.isUnread) 1.5.dp else 1.dp,
-                            if (isPinned) Color(0xFFF59E0B) else if (item.isUnread) categoryColor.copy(alpha = 0.5f) else Slate200
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("news_card_${item.id}")
-                    ) {
-                        Column(
+                        var isExpanded by remember(item.id) { mutableStateOf(false) }
+
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(18.dp)
+                                .background(if (isPinned) Color(0xFFFFFBEB) else Color.White)
+                                .clickable { isExpanded = !isExpanded }
+                                .padding(horizontal = 16.dp, vertical = 12.dp)
+                                .animateContentSize(animationSpec = tween(180))
+                                .testTag("news_card_${item.id}"),
+                            verticalAlignment = Alignment.Top
                         ) {
-                            // Top Row: Notification Type Badge (Left) & Pin/New/Date (Right)
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                            // Compact tinted circular category icon
+                            Box(
+                                modifier = Modifier
+                                    .padding(top = 2.dp)
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(categoryBg),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = categoryBg,
-                                    modifier = Modifier.weight(1f, fill = false)
+                                Icon(
+                                    imageVector = categoryIcon,
+                                    contentDescription = notifType,
+                                    tint = categoryColor,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.width(12.dp))
+
+                            // Title, single-line metadata, compact expandable description
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Icon(
-                                            imageVector = categoryIcon,
-                                            contentDescription = null,
-                                            tint = categoryColor,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = notifType,
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                color = categoryColor,
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 11.sp
-                                            ),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-
-                                Spacer(modifier = Modifier.width(8.dp))
-
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    if (isPinned) {
-                                        Surface(
-                                            color = Color(0xFFFEF3C7),
-                                            shape = RoundedCornerShape(6.dp),
-                                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFFDE68A))
-                                        ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Filled.PushPin,
-                                                    contentDescription = "Pinned",
-                                                    tint = Color(0xFFB45309),
-                                                    modifier = Modifier.size(10.dp)
-                                                )
-                                                Spacer(modifier = Modifier.width(3.dp))
-                                                Text(
-                                                    text = "PINNED",
-                                                    style = MaterialTheme.typography.labelSmall.copy(
-                                                        color = Color(0xFF92400E),
-                                                        fontWeight = FontWeight.Black,
-                                                        fontSize = 9.sp,
-                                                        letterSpacing = 0.5.sp
-                                                    ),
-                                                    maxLines = 1,
-                                                    softWrap = false
-                                                )
-                                            }
-                                        }
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                    }
-
-                                    if (item.isUnread) {
-                                        Surface(
-                                            color = Color(0xFFEF4444),
-                                            shape = RoundedCornerShape(6.dp)
-                                        ) {
-                                            Text(
-                                                text = "NEW",
-                                                style = MaterialTheme.typography.labelSmall.copy(
-                                                    color = Color.White,
-                                                    fontWeight = FontWeight.Black,
-                                                    fontSize = 9.sp,
-                                                    letterSpacing = 0.5.sp
-                                                ),
-                                                maxLines = 1,
-                                                softWrap = false,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                            )
-                                        }
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                    }
-
                                     Text(
-                                        text = item.date,
-                                        style = MaterialTheme.typography.bodySmall.copy(
-                                            color = Slate400,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Medium
+                                        text = "$notifType • ${item.date}",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            color = categoryColor,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 11.sp
                                         ),
                                         maxLines = 1,
-                                        softWrap = false
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
                                     )
+                                    if (isPinned) {
+                                        Icon(
+                                            imageVector = Icons.Filled.PushPin,
+                                            contentDescription = "Pinned",
+                                            tint = Color(0xFFD97706),
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                    }
                                 }
-                            }
 
-                            Spacer(modifier = Modifier.height(12.dp))
+                                Spacer(modifier = Modifier.height(2.dp))
 
-                            Text(
-                                text = item.title,
-                                style = MaterialTheme.typography.titleMedium.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 16.sp,
-                                    color = Slate900,
-                                    letterSpacing = (-0.3).sp
-                                )
-                            )
-
-                            if (item.description.isNotBlank()) {
-                                Spacer(modifier = Modifier.height(6.dp))
                                 Text(
-                                    text = item.description,
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        color = Slate600,
-                                        lineHeight = 22.sp,
-                                        fontSize = 13.sp
-                                    )
+                                    text = item.title,
+                                    style = MaterialTheme.typography.titleSmall.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 14.5.sp,
+                                        color = Slate900,
+                                        lineHeight = 19.sp
+                                    ),
+                                    maxLines = if (isExpanded) Int.MAX_VALUE else 2,
+                                    overflow = TextOverflow.Ellipsis
                                 )
+
+                                if (item.description.isNotBlank()) {
+                                    Spacer(modifier = Modifier.height(3.dp))
+                                    Text(
+                                        text = item.description,
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            color = Slate600,
+                                            lineHeight = 18.sp,
+                                            fontSize = 12.5.sp
+                                        ),
+                                        maxLines = if (isExpanded) Int.MAX_VALUE else 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
 
-                            Spacer(modifier = Modifier.height(14.dp))
-                            HorizontalDivider(color = Slate100, thickness = 1.dp)
-                            Spacer(modifier = Modifier.height(10.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
 
-                            // Bottom Actions: Pin and Share options
+                            // Compact icon-only Pin & Share actions (no bulky boxes)
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(0.dp)
                             ) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    // Pin Option
-                                    FilledTonalButton(
-                                        onClick = { viewModel.togglePinNews(item.id) },
-                                        colors = ButtonDefaults.filledTonalButtonColors(
-                                            containerColor = if (isPinned) Color(0xFFFEF3C7) else Slate100,
-                                            contentColor = if (isPinned) Color(0xFF92400E) else Slate700
-                                        ),
-                                        shape = RoundedCornerShape(10.dp),
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                        modifier = Modifier
-                                            .heightIn(min = 36.dp)
-                                            .testTag("pin_news_button_${item.id}")
-                                    ) {
-                                        Icon(
-                                            imageVector = if (isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
-                                            contentDescription = if (isPinned) "Unpin" else "Pin",
-                                            modifier = Modifier.size(15.dp),
-                                            tint = if (isPinned) Color(0xFFD97706) else Slate600
-                                        )
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text(
-                                            text = if (isPinned) "Pinned" else "Pin",
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            softWrap = false
-                                        )
-                                    }
-
-                                    // Share Option
-                                    FilledTonalButton(
-                                        onClick = {
-                                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                                type = "text/plain"
-                                                putExtra(Intent.EXTRA_SUBJECT, item.title)
-                                                val shareBody = buildString {
-                                                    append("📢 ")
-                                                    append(item.title)
-                                                    append("\n\n")
-                                                    if (item.description.isNotBlank()) {
-                                                        append(item.description)
-                                                        append("\n\n")
-                                                    }
-                                                    append("🏷️ Type: $notifType\n")
-                                                    append("📅 Date: ${item.date}\n")
-                                                    append("— Shared via ON Study App")
-                                                }
-                                                putExtra(Intent.EXTRA_TEXT, shareBody)
-                                            }
-                                            val chooser = Intent.createChooser(shareIntent, "Share Notification via")
-                                            context.startActivity(chooser)
-                                        },
-                                        colors = ButtonDefaults.filledTonalButtonColors(
-                                            containerColor = Emerald50,
-                                            contentColor = Emerald800
-                                        ),
-                                        shape = RoundedCornerShape(10.dp),
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                        modifier = Modifier
-                                            .heightIn(min = 36.dp)
-                                            .testTag("share_news_button_${item.id}")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Share,
-                                            contentDescription = "Share",
-                                            modifier = Modifier.size(15.dp),
-                                            tint = Emerald700
-                                        )
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text(
-                                            text = "Share",
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            softWrap = false
-                                        )
-                                    }
+                                IconButton(
+                                    onClick = { viewModel.togglePinNews(item.id) },
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .testTag("pin_news_button_${item.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = if (isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+                                        contentDescription = if (isPinned) "Unpin" else "Pin",
+                                        tint = if (isPinned) Color(0xFFD97706) else Slate400,
+                                        modifier = Modifier.size(18.dp)
+                                    )
                                 }
 
-                                if (item.isUnread) {
-                                    Surface(
-                                        color = Emerald50,
-                                        shape = RoundedCornerShape(8.dp),
-                                        modifier = Modifier.clickable { viewModel.markNewsAsRead(item.id) }
-                                    ) {
-                                        Text(
-                                            text = "Mark read",
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                color = Emerald700,
-                                                fontWeight = FontWeight.SemiBold,
-                                                fontSize = 10.sp
-                                            ),
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                        )
-                                    }
+                                IconButton(
+                                    onClick = {
+                                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_SUBJECT, item.title)
+                                            val shareBody = buildString {
+                                                append("📢 ")
+                                                append(item.title)
+                                                append("\n\n")
+                                                if (item.description.isNotBlank()) {
+                                                    append(item.description)
+                                                    append("\n\n")
+                                                }
+                                                append("🏷️ Type: $notifType\n")
+                                                append("📅 Date: ${item.date}\n")
+                                                append("— Shared via ON Study App")
+                                            }
+                                            putExtra(Intent.EXTRA_TEXT, shareBody)
+                                        }
+                                        val chooser = Intent.createChooser(shareIntent, "Share Notification via")
+                                        context.startActivity(chooser)
+                                    },
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .testTag("share_news_button_${item.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Share,
+                                        contentDescription = "Share notification",
+                                        tint = Slate500,
+                                        modifier = Modifier.size(18.dp)
+                                    )
                                 }
                             }
+                        }
+
+                        if (index < newsList.lastIndex) {
+                            HorizontalDivider(
+                                color = Slate100,
+                                thickness = 1.dp,
+                                modifier = Modifier.padding(start = 66.dp, end = 16.dp)
+                            )
                         }
                     }
                 }
@@ -471,4 +348,3 @@ fun NewsScreen(viewModel: StudyViewModel) {
         }
     }
 }
-

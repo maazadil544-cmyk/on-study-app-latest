@@ -1,26 +1,38 @@
 package com.example.ui.screens
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.AudioManager
+import android.media.MediaPlayer
+import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -28,6 +40,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -40,11 +53,15 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.BookmarkAdd
 import androidx.compose.material.icons.outlined.Calculate
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.EditNote
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.HistoryEdu
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Science
@@ -58,12 +75,15 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
@@ -73,12 +93,19 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.data.local.ChatMessageEntity
 import com.example.data.local.NoteEntity
+import com.example.data.util.VoiceAudioRecorder
+import com.example.ui.components.AssistIqHistoryDrawer
 import com.example.ui.theme.*
 import com.example.ui.viewmodel.StudyViewModel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -98,29 +125,199 @@ fun AssistIqScreen(viewModel: StudyViewModel) {
     val listState = rememberLazyListState()
 
     val messages by viewModel.chatMessages.collectAsStateWithLifecycle()
+    val chatSessions by viewModel.chatSessions.collectAsStateWithLifecycle()
+    val activeSessionId by viewModel.activeChatSessionId.collectAsStateWithLifecycle()
     val isThinking by viewModel.isChatbotThinking.collectAsStateWithLifecycle()
     val streamingReply by viewModel.streamingAiReply.collectAsStateWithLifecycle()
     val isDetailedMode by viewModel.assistIqDetailedMode.collectAsStateWithLifecycle()
     val pendingPrompt by viewModel.pendingChatPrompt.collectAsStateWithLifecycle()
+    val pendingImageUri by viewModel.pendingChatImageUri.collectAsStateWithLifecycle()
+    val pendingPageLabel by viewModel.pendingPageContextLabel.collectAsStateWithLifecycle()
 
     var inputText by remember { mutableStateOf("") }
+    var selectedImageUri by remember { mutableStateOf<Uri?>(null) }
+    var attachedPageLabel by remember { mutableStateOf<String?>(null) }
+    var isRecording by remember { mutableStateOf(false) }
+    var recordingSeconds by remember { mutableStateOf(0) }
+
+    val voiceRecorder = remember { VoiceAudioRecorder() }
+    val recordingAmplitude by voiceRecorder.amplitude.collectAsStateWithLifecycle()
+
+    var playingAudioMessageId by remember { mutableStateOf<Long?>(null) }
+    var activeMediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+
+    var showHistoryDrawer by remember { mutableStateOf(false) }
     var showModeDropdown by remember { mutableStateOf(false) }
-    var showQuickPromptsDrawer by remember { mutableStateOf(false) }
     var showClearConfirmDialog by remember { mutableStateOf(false) }
     var showInfoDialog by remember { mutableStateOf(false) }
+
+    val stopAudioPlayback: () -> Unit = {
+        runCatching { activeMediaPlayer?.stop() }
+        runCatching { activeMediaPlayer?.release() }
+        activeMediaPlayer = null
+        playingAudioMessageId = null
+    }
+
+    val toggleAudioPlayback: (ChatMessageEntity) -> Unit = { message ->
+        val path = message.attachmentPath
+        val wasPlayingThis = playingAudioMessageId == message.id
+        stopAudioPlayback()
+        if (!wasPlayingThis && !path.isNullOrBlank()) {
+            val file = File(path)
+            if (file.exists() && file.length() > 0L) {
+                try {
+                    val player = MediaPlayer().apply {
+                        setDataSource(path)
+                        prepare()
+                        setOnCompletionListener {
+                            runCatching { release() }
+                            activeMediaPlayer = null
+                            playingAudioMessageId = null
+                        }
+                        setOnErrorListener { _, _, _ ->
+                            runCatching { release() }
+                            activeMediaPlayer = null
+                            playingAudioMessageId = null
+                            true
+                        }
+                        start()
+                    }
+                    activeMediaPlayer = player
+                    playingAudioMessageId = message.id
+                } catch (_: Exception) {
+                    Toast.makeText(context, "Voice message play nahi ho saka", Toast.LENGTH_SHORT).show()
+                }
+            } else {
+                Toast.makeText(context, "Voice file dastyab nahi hai", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    val cancelVoiceRecording: () -> Unit = {
+        voiceRecorder.cancel()
+        isRecording = false
+        recordingSeconds = 0
+    }
+
+    val finishAndSendVoiceRecording: () -> Unit = {
+        if (isRecording) {
+            isRecording = false
+            recordingSeconds = 0
+            scope.launch {
+                val result = voiceRecorder.stopAndFinalize()
+                if (result == null) {
+                    Toast.makeText(
+                        context,
+                        "Voice message bohat chota hai, kam az kam 1 second record karein.",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } else if (!result.hadAudibleSpeech) {
+                    runCatching { result.file.delete() }
+                    Toast.makeText(
+                        context,
+                        "Awaz record nahi hui — mic check karein ya qareeb se bolein.",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    viewModel.sendVoiceChatMessage(result.file, result.durationSeconds)
+                }
+            }
+        }
+    }
+
+    val startVoiceRecording: () -> Unit = {
+        if (!isThinking && !isRecording) {
+            stopAudioPlayback()
+            keyboardController?.hide()
+            val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            if (audioManager?.isMicrophoneMute == true) {
+                Toast.makeText(
+                    context,
+                    "Phone microphone mute hai — pehle unmute karein.",
+                    Toast.LENGTH_SHORT
+                ).show()
+            } else {
+                val tempFile = File(context.cacheDir, "assistiq_rec_${System.currentTimeMillis()}.wav")
+                val started = voiceRecorder.start(tempFile, scope)
+                if (started) {
+                    recordingSeconds = 0
+                    isRecording = true
+                } else {
+                    runCatching { tempFile.delete() }
+                    Toast.makeText(
+                        context,
+                        "Microphone start nahi ho saka. Dobara koshish karein.",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(isRecording) {
+        if (isRecording) {
+            while (isRecording) {
+                delay(1000L)
+                if (!isRecording) break
+                recordingSeconds += 1
+                if (recordingSeconds >= 60) {
+                    finishAndSendVoiceRecording()
+                    break
+                }
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            voiceRecorder.cancel()
+            stopAudioPlayback()
+        }
+    }
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            selectedImageUri = uri
+            attachedPageLabel = null
+        }
+    }
+
+    val recordAudioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            startVoiceRecording()
+        } else {
+            Toast.makeText(
+                context,
+                "Voice message ke liye Microphone permission allow karein.",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
 
     // Auto-refresh Gemini API key from Firebase Cloud when opening AssistIQ
     LaunchedEffect(Unit) {
         viewModel.refreshGeminiApiKeyFromCloud()
     }
 
-    // Handle any prompt passed during navigation (e.g. from Reader or Home card)
-    LaunchedEffect(pendingPrompt) {
+    // Handle any prompt or shared book page passed during navigation (e.g. from Reader or Home card)
+    LaunchedEffect(pendingPrompt, pendingImageUri, pendingPageLabel) {
         pendingPrompt?.let { prompt ->
             if (prompt.isNotBlank()) {
                 inputText = prompt
                 viewModel.pendingChatPrompt.value = null
             }
+        }
+        pendingImageUri?.let { uri ->
+            selectedImageUri = uri
+            viewModel.pendingChatImageUri.value = null
+        }
+        pendingPageLabel?.let { label ->
+            attachedPageLabel = label
+            viewModel.pendingPageContextLabel.value = null
         }
     }
 
@@ -144,19 +341,6 @@ fun AssistIqScreen(viewModel: StudyViewModel) {
                 listState.animateScrollToItem(totalItems - 1)
             }
         }
-    }
-
-    val quickTopicChips = remember {
-        listOf(
-            "📐 Math Formulas" to "Mathematics 10th/12th ke important formulas step-by-step likhein.",
-            "⚡ Physics Numericals" to "Physics numericals solve karne ka systematic method samjhao.",
-            "🧪 Chemistry Reactions" to "Important chemical reactions aur balancing ka asaan tareeqa batayein.",
-            "🇵🇰 Pak Studies" to "Pakistan Studies ke important questions ke structured points dein.",
-            "📝 English Essay" to "Matric/Inter English essay ke liye comprehensive outline aur quotations dein.",
-            "🧬 Biology Concepts" to "Biology ke main diagrams aur processes ki clear summary dein.",
-            "💻 CS Logic" to "Computer Science programming concepts aur flowchart logic samjhao.",
-            "🎯 Study Timetable" to "Rozana 3 hours ka high-efficiency revision time-table banao."
-        )
     }
 
     val starterCards = remember {
@@ -188,11 +372,50 @@ fun AssistIqScreen(viewModel: StudyViewModel) {
         )
     }
 
-    val submitMessage: (String) -> Unit = { rawQuery ->
-        val trimmed = rawQuery.trim()
-        if (trimmed.isNotBlank() && !isThinking) {
+    val submitCurrentInput: () -> Unit = {
+        val trimmed = inputText.trim()
+        val imageUri = selectedImageUri
+        val pageLabel = attachedPageLabel
+        if (!isThinking && !isRecording) {
+            if (imageUri != null && trimmed.isBlank()) {
+                Toast.makeText(
+                    context,
+                    "Tasveer ke sath apna sawal ya message likhein",
+                    Toast.LENGTH_SHORT
+                ).show()
+            } else if (trimmed.isNotBlank()) {
+                inputText = ""
+                selectedImageUri = null
+                attachedPageLabel = null
+                keyboardController?.hide()
+                if (imageUri != null) {
+                    viewModel.sendImageChatMessage(trimmed, imageUri, pageLabel)
+                } else {
+                    viewModel.sendChatMessage(trimmed)
+                }
+            }
+        }
+    }
+
+    val submitQuickPageQuestion: (String) -> Unit = { quickPrompt ->
+        val trimmed = quickPrompt.trim()
+        val imageUri = selectedImageUri
+        val pageLabel = attachedPageLabel
+        if (trimmed.isNotBlank() && imageUri != null && !isThinking && !isRecording) {
             inputText = ""
-            showQuickPromptsDrawer = false
+            selectedImageUri = null
+            attachedPageLabel = null
+            keyboardController?.hide()
+            viewModel.sendImageChatMessage(trimmed, imageUri, pageLabel)
+        }
+    }
+
+    val submitPromptDirect: (String) -> Unit = { rawQuery ->
+        val trimmed = rawQuery.trim()
+        if (trimmed.isNotBlank() && !isThinking && !isRecording) {
+            inputText = ""
+            selectedImageUri = null
+            attachedPageLabel = null
             keyboardController?.hide()
             viewModel.sendChatMessage(trimmed)
         }
@@ -219,6 +442,7 @@ fun AssistIqScreen(viewModel: StudyViewModel) {
                     isDetailedMode = isDetailedMode,
                     showModeDropdown = showModeDropdown,
                     hasMessages = isInConversation,
+                    historyCount = chatSessions.size,
                     onToggleModeDropdown = { showModeDropdown = !showModeDropdown },
                     onDismissModeDropdown = { showModeDropdown = false },
                     onSelectMode = { detailed ->
@@ -226,9 +450,15 @@ fun AssistIqScreen(viewModel: StudyViewModel) {
                         showModeDropdown = false
                     },
                     onBack = { viewModel.navigateBack() },
+                    onOpenHistory = {
+                        keyboardController?.hide()
+                        showHistoryDrawer = true
+                    },
                     onNewChat = {
-                        if (isInConversation) {
-                            showClearConfirmDialog = true
+                        if (isInConversation || activeSessionId != null) {
+                            stopAudioPlayback()
+                            viewModel.startNewChat()
+                            Toast.makeText(context, "New chat started — previous chat saved in History", Toast.LENGTH_SHORT).show()
                         } else {
                             Toast.makeText(context, "Already on a fresh chat", Toast.LENGTH_SHORT).show()
                         }
@@ -240,15 +470,38 @@ fun AssistIqScreen(viewModel: StudyViewModel) {
                 AssistIqFloatingInputDock(
                     inputText = inputText,
                     onInputChange = { inputText = it },
-                    isThinking = isThinking,
-                    showQuickPrompts = showQuickPromptsDrawer,
-                    onToggleQuickPrompts = { showQuickPromptsDrawer = !showQuickPromptsDrawer },
-                    quickTopics = quickTopicChips,
-                    onQuickTopicClick = { prompt ->
-                        inputText = prompt
-                        showQuickPromptsDrawer = false
+                    selectedImageUri = selectedImageUri,
+                    attachedPageLabel = attachedPageLabel,
+                    onRemoveImage = {
+                        selectedImageUri = null
+                        attachedPageLabel = null
                     },
-                    onSend = { submitMessage(inputText) }
+                    onQuickPageQuestion = submitQuickPageQuestion,
+                    onPickPhoto = {
+                        if (!isThinking && !isRecording) {
+                            photoPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        }
+                    },
+                    isThinking = isThinking,
+                    isRecording = isRecording,
+                    recordingSeconds = recordingSeconds,
+                    recordingAmplitude = recordingAmplitude,
+                    onStartRecording = {
+                        val hasPermission = ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.RECORD_AUDIO
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (hasPermission) {
+                            startVoiceRecording()
+                        } else {
+                            recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                    },
+                    onCancelRecording = cancelVoiceRecording,
+                    onSendRecording = finishAndSendVoiceRecording,
+                    onSend = submitCurrentInput
                 )
             }
         ) { paddingValues ->
@@ -258,15 +511,21 @@ fun AssistIqScreen(viewModel: StudyViewModel) {
                     .padding(paddingValues),
                 contentAlignment = Alignment.TopCenter
             ) {
-                Box(
+                AnimatedContent(
+                    targetState = activeSessionId ?: -1L,
+                    transitionSpec = {
+                        fadeIn(tween(150, easing = FastOutSlowInEasing)) togetherWith
+                            fadeOut(tween(110, easing = FastOutSlowInEasing))
+                    },
+                    label = "AssistIqSessionSwitch",
                     modifier = Modifier
                         .fillMaxSize()
                         .widthIn(max = 680.dp)
-                ) {
+                ) { _ ->
                     if (!isInConversation) {
                         AssistIqHeroEmptyState(
                             starterCards = starterCards,
-                            onPromptSelected = { prompt -> submitMessage(prompt) }
+                            onPromptSelected = { prompt -> submitPromptDirect(prompt) }
                         )
                     } else {
                         LazyColumn(
@@ -288,6 +547,8 @@ fun AssistIqScreen(viewModel: StudyViewModel) {
 
                                 GeminiStyleChatRow(
                                     message = message,
+                                    isPlayingAudio = playingAudioMessageId == message.id,
+                                    onToggleAudioPlayback = { toggleAudioPlayback(message) },
                                     showDisclaimer = isLatestAi && message.status != "ERROR",
                                     onCopyText = { text ->
                                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -323,9 +584,11 @@ fun AssistIqScreen(viewModel: StudyViewModel) {
                                         }
                                     },
                                     onRetry = {
-                                        val lastUserMsg = conversationMessages.lastOrNull { it.isUser }
+                                        val lastUserMsg = conversationMessages
+                                            .take(index + 1)
+                                            .lastOrNull { it.isUser }
                                         if (lastUserMsg != null) {
-                                            viewModel.retryAssistIqPrompt(lastUserMsg.text)
+                                            viewModel.retryAssistIqMessage(lastUserMsg)
                                         }
                                     }
                                 )
@@ -345,22 +608,46 @@ fun AssistIqScreen(viewModel: StudyViewModel) {
                 }
             }
         }
+
+        // Gemini-Style Recent Chat History Side Drawer (Max 5 chats, fast slide animation)
+        AssistIqHistoryDrawer(
+            visible = showHistoryDrawer,
+            sessions = chatSessions,
+            activeSessionId = activeSessionId,
+            onDismiss = { showHistoryDrawer = false },
+            onNewChat = {
+                stopAudioPlayback()
+                viewModel.startNewChat()
+            },
+            onSelectSession = { sessionId ->
+                stopAudioPlayback()
+                viewModel.selectChatSession(sessionId)
+            },
+            onDeleteSession = { sessionId ->
+                stopAudioPlayback()
+                viewModel.deleteChatSession(sessionId)
+            },
+            onClearAllHistory = {
+                showHistoryDrawer = false
+                showClearConfirmDialog = true
+            }
+        )
     }
 
-    // Clear / New Chat Confirmation Dialog
+    // Clear All History Confirmation Dialog (triggered from History Drawer)
     if (showClearConfirmDialog) {
         AlertDialog(
             onDismissRequest = { showClearConfirmDialog = false },
             title = {
                 Text(
-                    text = "Start a New Chat?",
+                    text = "Clear All Chat History?",
                     fontWeight = FontWeight.Bold,
                     color = Slate900
                 )
             },
             text = {
                 Text(
-                    text = "Kya aap purani conversation clear karke ek fresh AssistIQ chat shuru karna chahtay hain?",
+                    text = "Kya aap sab saved chats aur voice/photo attachments delete karna chahtay hain?",
                     color = Slate600,
                     lineHeight = 20.sp
                 )
@@ -369,11 +656,12 @@ fun AssistIqScreen(viewModel: StudyViewModel) {
                 Button(
                     onClick = {
                         showClearConfirmDialog = false
+                        stopAudioPlayback()
                         viewModel.clearChatHistory()
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = Emerald600)
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626))
                 ) {
-                    Text("New Chat")
+                    Text("Clear All")
                 }
             },
             dismissButton = {
@@ -461,10 +749,12 @@ private fun AssistIqMinimalTopBar(
     isDetailedMode: Boolean,
     showModeDropdown: Boolean,
     hasMessages: Boolean,
+    historyCount: Int,
     onToggleModeDropdown: () -> Unit,
     onDismissModeDropdown: () -> Unit,
     onSelectMode: (Boolean) -> Unit,
     onBack: () -> Unit,
+    onOpenHistory: () -> Unit,
     onNewChat: () -> Unit,
     onOpenInfo: () -> Unit
 ) {
@@ -477,27 +767,61 @@ private fun AssistIqMinimalTopBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(
                 onClick = onBack,
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
-                    .size(40.dp)
                     .clip(CircleShape)
-                    .background(Slate100.copy(alpha = 0.85f))
                     .testTag("assistiq_back_button")
             ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Back",
-                    tint = Slate800,
-                    modifier = Modifier.size(20.dp)
-                )
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(Slate100.copy(alpha = 0.85f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back",
+                        tint = Slate800,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
 
-            Spacer(modifier = Modifier.width(10.dp))
+            // History Drawer Toggle Button (Gemini style)
+            IconButton(
+                onClick = onOpenHistory,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clip(CircleShape)
+                    .testTag("assistiq_history_button")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Outlined.History,
+                        contentDescription = "Chat History",
+                        tint = Slate800,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    if (historyCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .offset(x = 2.dp, y = (-2).dp)
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(Emerald600)
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.width(2.dp))
 
             // Gemini-inspired Title + Mode Switcher Pill
             Box(modifier = Modifier.weight(1f)) {
@@ -506,27 +830,29 @@ private fun AssistIqMinimalTopBar(
                     modifier = Modifier
                         .clip(RoundedCornerShape(14.dp))
                         .clickable(onClick = onToggleModeDropdown)
-                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                        .padding(horizontal = 6.dp, vertical = 6.dp)
                 ) {
                     Text(
                         text = "AssistIQ",
                         style = MaterialTheme.typography.titleMedium.copy(
                             fontWeight = FontWeight.SemiBold,
                             color = Slate900,
-                            fontSize = 18.sp
+                            fontSize = 17.sp
                         ),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Spacer(modifier = Modifier.width(5.dp))
                     Text(
                         text = if (isDetailedMode) "Detailed" else "Fast",
                         style = MaterialTheme.typography.bodyMedium.copy(
                             color = Emerald700,
                             fontWeight = FontWeight.Medium,
-                            fontSize = 15.sp
+                            fontSize = 14.sp
                         ),
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
                     Icon(
                         imageVector = Icons.Filled.KeyboardArrowDown,
@@ -600,12 +926,11 @@ private fun AssistIqMinimalTopBar(
                 }
             }
 
-            // New Chat Button (matches Gemini Compose / EditNote icon)
+            // New Chat Button (matches Gemini Compose / EditNote icon; keeps previous chat in History)
             IconButton(
                 onClick = onNewChat,
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
-                    .size(40.dp)
                     .clip(CircleShape)
                     .testTag("assistiq_clear_chat_button")
             ) {
@@ -622,7 +947,6 @@ private fun AssistIqMinimalTopBar(
                 onClick = onOpenInfo,
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
-                    .size(40.dp)
                     .clip(CircleShape)
                     .testTag("assistiq_info_button")
             ) {
@@ -787,12 +1111,15 @@ private fun AssistIqHeroEmptyState(
 @Composable
 private fun GeminiStyleChatRow(
     message: ChatMessageEntity,
+    isPlayingAudio: Boolean,
+    onToggleAudioPlayback: () -> Unit,
     showDisclaimer: Boolean,
     onCopyText: (String) -> Unit,
     onShareText: (String) -> Unit,
     onSaveAsNote: (String) -> Unit,
     onRetry: () -> Unit
 ) {
+    val context = LocalContext.current
     val isUser = message.isUser
     val isError = !isUser && message.status == "ERROR"
     val timeFormat = remember { SimpleDateFormat("hh:mm a", Locale.getDefault()) }
@@ -800,7 +1127,9 @@ private fun GeminiStyleChatRow(
     val formattedAiText = remember(message.text) { formatAssistIqMarkdown(message.text) }
 
     if (isUser) {
-        // Right-aligned light soft pill matching Gemini mobile style
+        val attachmentFile = remember(message.attachmentPath) {
+            message.attachmentPath?.let { File(it) }?.takeIf { it.exists() }
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.End
@@ -815,13 +1144,96 @@ private fun GeminiStyleChatRow(
                 ),
                 modifier = Modifier.widthIn(max = 300.dp)
             ) {
-                Text(
-                    text = message.text,
-                    color = Slate900,
-                    fontSize = 15.sp,
-                    lineHeight = 22.sp,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp)
-                )
+                when (message.attachmentType) {
+                    "IMAGE" -> {
+                        Column(
+                            modifier = Modifier.padding(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (attachmentFile != null) {
+                                AsyncImage(
+                                    model = ImageRequest.Builder(context)
+                                        .data(attachmentFile)
+                                        .crossfade(true)
+                                        .build(),
+                                    contentDescription = "Attached study photo",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 120.dp, max = 210.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(Slate200)
+                                )
+                            }
+                            Text(
+                                text = message.text,
+                                color = Slate900,
+                                fontSize = 15.sp,
+                                lineHeight = 22.sp,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                    "AUDIO" -> {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(20.dp))
+                                .clickable(onClick = onToggleAudioPlayback)
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(Emerald600),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (isPlayingAudio) Icons.Filled.Stop else Icons.Filled.PlayArrow,
+                                    contentDescription = if (isPlayingAudio) "Stop voice message" else "Play voice message",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    val barHeights = remember { listOf(8, 14, 10, 16, 11, 15, 9, 13) }
+                                    barHeights.forEach { h ->
+                                        Box(
+                                            modifier = Modifier
+                                                .width(3.dp)
+                                                .height(h.dp)
+                                                .clip(RoundedCornerShape(2.dp))
+                                                .background(if (isPlayingAudio) Emerald600 else Slate400)
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = message.text,
+                                    color = Slate800,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                    else -> {
+                        Text(
+                            text = message.text,
+                            color = Slate900,
+                            fontSize = 15.sp,
+                            lineHeight = 22.sp,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp)
+                        )
+                    }
+                }
             }
         }
     } else {
@@ -1030,14 +1442,22 @@ private fun AssistIqStreamingMessageItem(
 private fun AssistIqFloatingInputDock(
     inputText: String,
     onInputChange: (String) -> Unit,
+    selectedImageUri: Uri?,
+    attachedPageLabel: String? = null,
+    onRemoveImage: () -> Unit,
+    onQuickPageQuestion: (String) -> Unit = {},
+    onPickPhoto: () -> Unit,
     isThinking: Boolean,
-    showQuickPrompts: Boolean,
-    onToggleQuickPrompts: () -> Unit,
-    quickTopics: List<Pair<String, String>>,
-    onQuickTopicClick: (String) -> Unit,
+    isRecording: Boolean,
+    recordingSeconds: Int,
+    recordingAmplitude: Float,
+    onStartRecording: () -> Unit,
+    onCancelRecording: () -> Unit,
+    onSendRecording: () -> Unit,
     onSend: () -> Unit
 ) {
-    val canSend = inputText.isNotBlank() && !isThinking
+    val context = LocalContext.current
+    val canSend = inputText.isNotBlank() && !isThinking && !isRecording
 
     Column(
         modifier = Modifier
@@ -1056,140 +1476,448 @@ private fun AssistIqFloatingInputDock(
             .padding(top = 6.dp, bottom = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Collapsible Quick Topics Strip
+        // Selected Photo / Book Page Preview Card (requires text message or 1-tap quick chip)
         AnimatedVisibility(
-            visible = showQuickPrompts,
-            enter = fadeIn(tween(180)) + expandVertically(spring()),
-            exit = fadeOut(tween(140)) + shrinkVertically(tween(160))
+            visible = selectedImageUri != null && !isRecording,
+            enter = fadeIn(tween(130)) + expandVertically(tween(150, easing = FastOutSlowInEasing)),
+            exit = fadeOut(tween(100)) + shrinkVertically(tween(120))
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                quickTopics.forEach { (label, prompt) ->
+            selectedImageUri?.let { uri ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 680.dp)
+                ) {
                     Surface(
                         color = Color.White,
                         shape = RoundedCornerShape(18.dp),
-                        border = BorderStroke(1.dp, Slate200),
-                        shadowElevation = 1.dp,
+                        border = BorderStroke(1.dp, Emerald200),
+                        shadowElevation = 3.dp,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(18.dp))
-                            .clickable { onQuickTopicClick(prompt) }
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
                     ) {
-                        Text(
-                            text = label,
-                            color = Slate800,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            AsyncImage(
+                                model = ImageRequest.Builder(context)
+                                    .data(uri)
+                                    .crossfade(true)
+                                    .build(),
+                                contentDescription = "Selected study photo preview",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(52.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Slate100)
+                            )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = if (!attachedPageLabel.isNullOrBlank()) {
+                                        "Page attached • $attachedPageLabel"
+                                    } else {
+                                        "Photo attached"
+                                    },
+                                    color = Slate900,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (inputText.isBlank()) {
+                                        if (!attachedPageLabel.isNullOrBlank()) {
+                                            "Sawal likhein ya neeche quick option tap karein"
+                                        } else {
+                                            "Send karne ke liye sath message likhein"
+                                        }
+                                    } else {
+                                        "Ready to send"
+                                    },
+                                    color = if (inputText.isBlank()) Color(0xFFD97706) else Emerald700,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(
+                                onClick = onRemoveImage,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(CircleShape)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "Remove attached photo",
+                                    tint = Slate600,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    if (!attachedPageLabel.isNullOrBlank() && !isThinking) {
+                        val quickPrompts = listOf(
+                            "Explain Page" to "Is page ko asaan alfaaz (Roman Urdu/English) mein samjhao.",
+                            "Solve Questions" to "Is page par diye gaye sawalat ya numericals step-by-step solve karo.",
+                            "Key Points" to "Is page ke important points aur exam definitions bullet points mein batao.",
+                            "Urdu Summary" to "Is page ka asaan Urdu / Roman Urdu mein khulasa likho."
                         )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            quickPrompts.forEach { (label, promptText) ->
+                                Surface(
+                                    onClick = { onQuickPageQuestion(promptText) },
+                                    color = Emerald50,
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(1.dp, Emerald200)
+                                ) {
+                                    Text(
+                                        text = label,
+                                        color = Emerald800,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
 
-        // Floating Pill Input Box (matching Gemini bottom bar)
+        // Floating Pill Input Box with horizontally & vertically centered controls
         Surface(
             color = Color.White,
             shape = RoundedCornerShape(28.dp),
-            border = BorderStroke(1.dp, Slate200),
+            border = BorderStroke(
+                width = 1.dp,
+                color = if (isRecording) Color(0xFFFCA5A5) else Slate200
+            ),
             shadowElevation = 6.dp,
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 680.dp)
                 .padding(horizontal = 16.dp)
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.Bottom
-            ) {
-                IconButton(
-                    onClick = onToggleQuickPrompts,
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                ) {
-                    Icon(
-                        imageVector = if (showQuickPrompts) Icons.Filled.Close else Icons.Filled.Add,
-                        contentDescription = "Quick Study Topics",
-                        tint = Slate700,
-                        modifier = Modifier.size(22.dp)
+            AnimatedContent(
+                targetState = isRecording,
+                transitionSpec = {
+                    fadeIn(tween(120)) togetherWith fadeOut(tween(90))
+                },
+                label = "AssistIqInputMode"
+            ) { recordingActive ->
+                if (recordingActive) {
+                    AssistIqVoiceRecordingRow(
+                        recordingSeconds = recordingSeconds,
+                        amplitude = recordingAmplitude,
+                        onCancelRecording = onCancelRecording,
+                        onSendRecording = onSendRecording
                     )
-                }
-
-                TextField(
-                    value = inputText,
-                    onValueChange = onInputChange,
-                    placeholder = {
-                        Text(
-                            text = "Ask AssistIQ...",
-                            color = Slate400,
-                            fontSize = 15.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("assistiq_input_field"),
-                    colors = TextFieldDefaults.colors(
-                        focusedTextColor = Slate900,
-                        unfocusedTextColor = Slate900,
-                        focusedContainerColor = Color.Transparent,
-                        unfocusedContainerColor = Color.Transparent,
-                        disabledContainerColor = Color.Transparent,
-                        focusedIndicatorColor = Color.Transparent,
-                        unfocusedIndicatorColor = Color.Transparent,
-                        disabledIndicatorColor = Color.Transparent,
-                        cursorColor = Emerald600
-                    ),
-                    maxLines = 4,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(
-                        onSend = {
-                            if (canSend) onSend()
-                        }
-                    )
-                )
-
-                Spacer(modifier = Modifier.width(4.dp))
-
-                IconButton(
-                    onClick = onSend,
-                    enabled = canSend,
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(
-                            when {
-                                isThinking -> Emerald50
-                                canSend -> Emerald600
-                                else -> Slate100
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 52.dp)
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        // + Photo Picker Button (only opens image picker)
+                        IconButton(
+                            onClick = onPickPhoto,
+                            enabled = !isThinking,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(CircleShape)
+                                .testTag("assistiq_attach_button")
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(Slate100.copy(alpha = 0.85f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Add,
+                                    contentDescription = "Upload photo",
+                                    tint = if (isThinking) Slate400 else Slate700,
+                                    modifier = Modifier.size(20.dp)
+                                )
                             }
-                        )
-                        .testTag("assistiq_send_button")
-                ) {
-                    if (isThinking) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            color = Emerald600,
-                            strokeWidth = 2.dp
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Filled.ArrowUpward,
-                            contentDescription = "Send",
-                            tint = if (canSend) Color.White else Slate400,
-                            modifier = Modifier.size(20.dp)
-                        )
+                        }
+
+                        // Centered Input Field
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 40.dp)
+                                .padding(horizontal = 4.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (inputText.isEmpty()) {
+                                Text(
+                                    text = if (selectedImageUri != null) {
+                                        "Write a message with photo..."
+                                    } else {
+                                        "Ask AssistIQ..."
+                                    },
+                                    color = Slate400,
+                                    fontSize = 15.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            BasicTextField(
+                                value = inputText,
+                                onValueChange = onInputChange,
+                                enabled = !isThinking,
+                                textStyle = TextStyle(
+                                    color = Slate900,
+                                    fontSize = 15.sp,
+                                    lineHeight = 20.sp
+                                ),
+                                cursorBrush = SolidColor(Emerald600),
+                                maxLines = 4,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                keyboardActions = KeyboardActions(
+                                    onSend = { onSend() }
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("assistiq_input_field")
+                            )
+                        }
+
+                        // Voice Message Mic Button
+                        IconButton(
+                            onClick = onStartRecording,
+                            enabled = !isThinking,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(CircleShape)
+                                .testTag("assistiq_mic_button")
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(Emerald50.copy(alpha = 0.75f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Mic,
+                                    contentDescription = "Record voice message",
+                                    tint = if (isThinking) Slate400 else Emerald700,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
+
+                        // Send Button (blocks photo-only send without message)
+                        val disabledTapInteraction = remember { MutableInteractionSource() }
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.clickable(
+                                enabled = !canSend && selectedImageUri != null && !isThinking,
+                                interactionSource = disabledTapInteraction,
+                                indication = null,
+                                onClick = onSend
+                            )
+                        ) {
+                            IconButton(
+                                onClick = onSend,
+                                enabled = canSend,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(CircleShape)
+                                    .testTag("assistiq_send_button")
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            when {
+                                                isThinking -> Emerald50
+                                                canSend -> Emerald600
+                                                else -> Slate100
+                                            }
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (isThinking) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            color = Emerald600,
+                                            strokeWidth = 2.dp
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Filled.ArrowUpward,
+                                            contentDescription = "Send",
+                                            tint = if (canSend) Color.White else Slate400,
+                                            modifier = Modifier.size(19.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AssistIqVoiceRecordingRow(
+    recordingSeconds: Int,
+    amplitude: Float,
+    onCancelRecording: () -> Unit,
+    onSendRecording: () -> Unit
+) {
+    val infiniteTransition = rememberInfiniteTransition(label = "VoiceRecordingPulse")
+    val dotAlpha by infiniteTransition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(420, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "RecordingDotAlpha"
+    )
+    val liveLevel by animateFloatAsState(
+        targetValue = amplitude.coerceIn(0.08f, 1f),
+        animationSpec = tween(durationMillis = 80),
+        label = "LiveMicLevel"
+    )
+
+    var voiceHeard by remember { mutableStateOf(false) }
+    LaunchedEffect(amplitude) {
+        if (amplitude >= 0.12f) {
+            voiceHeard = true
+        }
+    }
+
+    val formattedTime = remember(recordingSeconds) {
+        String.format(Locale.US, "%02d:%02d", recordingSeconds / 60, recordingSeconds % 60)
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 52.dp)
+            .padding(horizontal = 6.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        IconButton(
+            onClick = onCancelRecording,
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .clip(CircleShape)
+                .testTag("assistiq_cancel_recording_button")
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFFFEE2E2)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = "Cancel voice recording",
+                    tint = Color(0xFFDC2626),
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(9.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFFEF4444).copy(alpha = dotAlpha))
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = formattedTime,
+                color = Slate900,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = FontFamily.Monospace
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val multipliers = listOf(0.55f, 0.9f, 0.72f, 1.0f, 0.65f)
+                multipliers.forEach { weight ->
+                    val barHeight = (5f + 16f * liveLevel * weight).coerceIn(5f, 21f)
+                    Box(
+                        modifier = Modifier
+                            .width(3.dp)
+                            .height(barHeight.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(Emerald600)
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.width(10.dp))
+            Text(
+                text = if (voiceHeard) "Listening..." else "Speak...",
+                color = if (voiceHeard) Emerald700 else Slate500,
+                fontSize = 11.sp,
+                fontWeight = if (voiceHeard) FontWeight.Medium else FontWeight.Normal,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        IconButton(
+            onClick = onSendRecording,
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .clip(CircleShape)
+                .testTag("assistiq_send_voice_button")
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(Emerald600),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.ArrowUpward,
+                    contentDescription = "Send voice message",
+                    tint = Color.White,
+                    modifier = Modifier.size(19.dp)
+                )
             }
         }
     }

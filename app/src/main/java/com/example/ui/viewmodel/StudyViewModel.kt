@@ -2,14 +2,24 @@ package com.example.ui.viewmodel
 
 import android.app.Application
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
+import android.net.Uri
+import android.util.Base64
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.*
 import com.example.data.model.BookType
 import com.example.data.model.Province
 import com.example.data.repository.StudyRepository
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.File
 
 enum class Screen {
     SPLASH,
@@ -68,7 +78,8 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
     val isAdminLoggedIn = MutableStateFlow(false)
     val isAdminMode = MutableStateFlow(false)
     val showMoreBottomSheet = MutableStateFlow(false)
-    val currentMoreTab = MutableStateFlow(0) // 0: Bookmarks, 1: Notes, 2: News, 3: Settings
+    val selectedSavedTab = MutableStateFlow(0) // 0: Bookmarks, 1: Notes
+    val currentMoreTab = MutableStateFlow(0) // Legacy index kept for compatibility
 
     // Storage info
     val storageUsedMb = MutableStateFlow("0.0 MB")
@@ -151,11 +162,28 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val chatMessages: StateFlow<List<ChatMessageEntity>> = repository.getAllChatMessages()
+    val activeChatSessionId = MutableStateFlow<Long?>(
+        prefs.getLong(PREF_ACTIVE_CHAT_SESSION_ID, 0L).takeIf { it > 0L }
+    )
+
+    val chatSessions: StateFlow<List<ChatSessionEntity>> = repository.getRecentChatSessions()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val chatMessages: StateFlow<List<ChatMessageEntity>> = activeChatSessionId
+        .flatMapLatest { sessionId ->
+            if (sessionId == null || sessionId <= 0L) {
+                flowOf(emptyList())
+            } else {
+                repository.getChatMessagesForSession(sessionId)
+            }
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val isChatbotThinking = MutableStateFlow(false)
     val pendingChatPrompt = MutableStateFlow<String?>(null)
+    val pendingChatImageUri = MutableStateFlow<Uri?>(null)
+    val pendingPageContextLabel = MutableStateFlow<String?>(null)
 
     val unreadNewsCount: StateFlow<Int> = repository.getUnreadNewsCount()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
@@ -255,11 +283,22 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
 
     // Navigation Methods
     fun navigateTo(screen: Screen, addToBackStack: Boolean = true) {
-        if (addToBackStack && currentScreen.value != screen) {
+        val resolvedScreen = if (screen == Screen.NOTES) {
+            selectedSavedTab.value = 1
+            Screen.BOOKMARKS
+        } else {
+            screen
+        }
+        if (addToBackStack && currentScreen.value != resolvedScreen) {
             screenBackStack.add(currentScreen.value)
         }
-        currentScreen.value = screen
+        currentScreen.value = resolvedScreen
         showMoreBottomSheet.value = false
+    }
+
+    fun openSaved(tabIndex: Int = 0) {
+        selectedSavedTab.value = tabIndex.coerceIn(0, 1)
+        navigateTo(Screen.BOOKMARKS)
     }
 
     fun navigateBack(): Boolean {
@@ -493,10 +532,12 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun markAllNewsAsRead() {
+    fun markAllNewsAsRead(showFeedback: Boolean = false) {
         viewModelScope.launch {
             repository.markAllNewsAsRead()
-            uiMessage.emit(UiMessage("All updates marked as read"))
+            if (showFeedback) {
+                uiMessage.emit(UiMessage("All updates marked as read"))
+            }
         }
     }
 
@@ -534,6 +575,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         private const val PREF_USERNAME = "pref_username"
         private const val PREF_EMAIL = "pref_email"
         private const val PREF_PINNED_NEWS_IDS = "pref_pinned_news_ids"
+        private const val PREF_ACTIVE_CHAT_SESSION_ID = "pref_active_chat_session_id"
 
         const val ADMIN_USERNAME = "onstudy13"
         const val ADMIN_EMAIL = "onstudy13@gmail.com"
@@ -818,12 +860,51 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         assistIqDetailedMode.value = detailed
     }
 
+    private fun setActiveChatSession(sessionId: Long?) {
+        activeChatSessionId.value = sessionId
+        if (sessionId != null && sessionId > 0L) {
+            prefs.edit().putLong(PREF_ACTIVE_CHAT_SESSION_ID, sessionId).apply()
+        } else {
+            prefs.edit().remove(PREF_ACTIVE_CHAT_SESSION_ID).apply()
+        }
+    }
+
     // --- AssistIQ Actions ---
-    fun openAssistIq(prompt: String? = null) {
-        if (prompt != null) {
+    fun openAssistIq(
+        prompt: String? = null,
+        imageUri: Uri? = null,
+        pageContextLabel: String? = null
+    ) {
+        if (prompt != null || imageUri != null) {
+            setActiveChatSession(null)
             pendingChatPrompt.value = prompt
+            pendingChatImageUri.value = imageUri
+            pendingPageContextLabel.value = pageContextLabel
         }
         navigateTo(Screen.ASSIST_IQ)
+    }
+
+    fun startNewChat() {
+        if (isChatbotThinking.value) return
+        streamingAiReply.value = null
+        setActiveChatSession(null)
+    }
+
+    fun selectChatSession(sessionId: Long) {
+        if (isChatbotThinking.value) return
+        streamingAiReply.value = null
+        setActiveChatSession(sessionId)
+    }
+
+    fun deleteChatSession(sessionId: Long) {
+        if (isChatbotThinking.value) return
+        viewModelScope.launch {
+            repository.deleteChatSession(sessionId)
+            if (activeChatSessionId.value == sessionId) {
+                setActiveChatSession(null)
+            }
+            uiMessage.emit(UiMessage("Chat removed from history"))
+        }
     }
 
     fun sendChatMessage(text: String) {
@@ -835,14 +916,134 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
             streamingAiReply.value = ""
             try {
                 val currentList = chatMessages.value
+                val sessionId = repository.ensureChatSession(activeChatSessionId.value, trimmed)
+                setActiveChatSession(sessionId)
                 repository.sendChatMessageStreaming(
                     userText = trimmed,
                     history = currentList,
                     detailedMode = assistIqDetailedMode.value,
+                    sessionId = sessionId,
                     onChunk = { partialText ->
                         streamingAiReply.value = partialText
                     }
                 )
+            } finally {
+                streamingAiReply.value = null
+                isChatbotThinking.value = false
+            }
+        }
+    }
+
+    fun sendImageChatMessage(
+        text: String,
+        imageUri: Uri,
+        pageContextLabel: String? = null
+    ) {
+        val trimmed = text.trim()
+        if (trimmed.isBlank() || isChatbotThinking.value) return
+
+        viewModelScope.launch {
+            isChatbotThinking.value = true
+            streamingAiReply.value = ""
+            try {
+                val prepared = withContext(Dispatchers.IO) {
+                    prepareImageForAssistIq(imageUri)
+                }
+                if (prepared == null) {
+                    uiMessage.emit(UiMessage("Tasveer process nahi ho saki. Dobara koshish karein.", isError = true))
+                    return@launch
+                }
+                val (savedFile, base64Data) = prepared
+                val currentList = chatMessages.value
+                val sessionSeed = if (!pageContextLabel.isNullOrBlank()) {
+                    "${pageContextLabel.substringAfterLast("•").trim()} — $trimmed"
+                } else {
+                    trimmed
+                }
+                val promptOverride = if (!pageContextLabel.isNullOrBlank()) {
+                    "The student shared this book page ($pageContextLabel). Answer their question accurately based on this page in Roman Urdu, Urdu, or English matching their question:\n$trimmed"
+                } else {
+                    null
+                }
+                val sessionId = repository.ensureChatSession(activeChatSessionId.value, sessionSeed)
+                setActiveChatSession(sessionId)
+                repository.sendChatMessageStreaming(
+                    userText = trimmed,
+                    history = currentList,
+                    detailedMode = assistIqDetailedMode.value,
+                    sessionId = sessionId,
+                    attachmentPath = savedFile.absolutePath,
+                    attachmentType = "IMAGE",
+                    inlineDataBase64 = base64Data,
+                    inlineMimeType = "image/jpeg",
+                    aiPromptOverride = promptOverride,
+                    onChunk = { partialText ->
+                        streamingAiReply.value = partialText
+                    }
+                )
+            } finally {
+                streamingAiReply.value = null
+                isChatbotThinking.value = false
+            }
+        }
+    }
+
+    fun sendVoiceChatMessage(audioFile: File, durationSeconds: Int) {
+        if (isChatbotThinking.value) return
+
+        viewModelScope.launch {
+            if (!audioFile.exists() || audioFile.length() <= 1024L) {
+                runCatching { audioFile.delete() }
+                uiMessage.emit(UiMessage("Voice message bohat chota ya khali tha. Dobara record karein.", isError = true))
+                return@launch
+            }
+            if (audioFile.length() > 4L * 1024L * 1024L) {
+                runCatching { audioFile.delete() }
+                uiMessage.emit(UiMessage("Voice message size limit (4 MB) se zyada hai.", isError = true))
+                return@launch
+            }
+
+            isChatbotThinking.value = true
+            streamingAiReply.value = ""
+            try {
+                val prepared = withContext(Dispatchers.IO) {
+                    val mediaDir = File(getApplication<Application>().filesDir, "assistiq_media").apply {
+                        if (!exists()) mkdirs()
+                    }
+                    val ext = if (audioFile.name.endsWith(".wav", ignoreCase = true)) "wav" else "m4a"
+                    val persistedFile = File(mediaDir, "voice_${System.currentTimeMillis()}.$ext")
+                    audioFile.copyTo(persistedFile, overwrite = true)
+                    runCatching { audioFile.delete() }
+                    val bytes = persistedFile.readBytes()
+                    val base64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                    persistedFile to base64
+                }
+                val (persistedFile, base64Data) = prepared
+                val safeSeconds = durationSeconds.coerceIn(1, 60)
+                val formattedDuration = String.format(java.util.Locale.US, "%02d:%02d", safeSeconds / 60, safeSeconds % 60)
+                val displayText = "Voice message ($formattedDuration)"
+                val promptForModel = "Listen carefully to the student's spoken audio and answer their study question clearly in the same language (Roman Urdu, Urdu, or English)."
+                val mimeType = if (persistedFile.name.endsWith(".wav", ignoreCase = true)) "audio/wav" else "audio/mp4"
+
+                val currentList = chatMessages.value
+                val sessionId = repository.ensureChatSession(activeChatSessionId.value, displayText)
+                setActiveChatSession(sessionId)
+                repository.sendChatMessageStreaming(
+                    userText = displayText,
+                    history = currentList,
+                    detailedMode = assistIqDetailedMode.value,
+                    sessionId = sessionId,
+                    attachmentPath = persistedFile.absolutePath,
+                    attachmentType = "AUDIO",
+                    inlineDataBase64 = base64Data,
+                    inlineMimeType = mimeType,
+                    aiPromptOverride = promptForModel,
+                    onChunk = { partialText ->
+                        streamingAiReply.value = partialText
+                    }
+                )
+            } catch (e: Exception) {
+                uiMessage.emit(UiMessage("Voice message send nahi ho saka: ${e.localizedMessage ?: "Error"}", isError = true))
             } finally {
                 streamingAiReply.value = null
                 isChatbotThinking.value = false
@@ -853,6 +1054,19 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
     fun retryAssistIqPrompt(text: String) {
         val trimmed = text.trim()
         if (trimmed.isBlank() || isChatbotThinking.value) return
+        retryAssistIqMessage(
+            ChatMessageEntity(
+                sessionId = activeChatSessionId.value ?: 0L,
+                text = trimmed,
+                isUser = true,
+                status = "SUCCESS"
+            )
+        )
+    }
+
+    fun retryAssistIqMessage(userMsg: ChatMessageEntity) {
+        val trimmed = userMsg.text.trim()
+        if (trimmed.isBlank() || isChatbotThinking.value) return
 
         viewModelScope.launch {
             isChatbotThinking.value = true
@@ -862,11 +1076,48 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                 if (!refreshedKey.isNullOrBlank()) {
                     currentGeminiApiKey.value = refreshedKey
                 }
+
+                val (base64Data, mimeType, promptOverride) = withContext(Dispatchers.IO) {
+                    val path = userMsg.attachmentPath
+                    val file = if (!path.isNullOrBlank()) File(path) else null
+                    if (userMsg.attachmentType == "IMAGE" && file != null && file.exists()) {
+                        val b64 = Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
+                        Triple(b64, "image/jpeg", null)
+                    } else if (userMsg.attachmentType == "AUDIO" && file != null && file.exists()) {
+                        val b64 = Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
+                        val audioMime = when {
+                            file.name.endsWith(".wav", ignoreCase = true) -> "audio/wav"
+                            file.name.endsWith(".aac", ignoreCase = true) -> "audio/aac"
+                            else -> "audio/mp4"
+                        }
+                        Triple(
+                            b64,
+                            audioMime,
+                            "Listen carefully to the student's spoken audio and answer their study question clearly in the same language (Roman Urdu, Urdu, or English)."
+                        )
+                    } else {
+                        Triple(null, null, null)
+                    }
+                }
+
                 val currentList = chatMessages.value
+                val sessionId = if (userMsg.sessionId > 0L) {
+                    userMsg.sessionId
+                } else {
+                    repository.ensureChatSession(activeChatSessionId.value, trimmed)
+                }
+                setActiveChatSession(sessionId)
                 repository.sendChatMessageStreaming(
                     userText = trimmed,
                     history = currentList,
                     detailedMode = assistIqDetailedMode.value,
+                    sessionId = sessionId,
+                    attachmentPath = userMsg.attachmentPath,
+                    attachmentType = userMsg.attachmentType,
+                    inlineDataBase64 = base64Data,
+                    inlineMimeType = mimeType,
+                    aiPromptOverride = promptOverride,
+                    saveUserMessage = false,
                     onChunk = { partialText ->
                         streamingAiReply.value = partialText
                     }
@@ -878,11 +1129,94 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun prepareImageForAssistIq(imageUri: Uri): Pair<File, String>? {
+        return try {
+            val resolver = getApplication<Application>().contentResolver
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            resolver.openInputStream(imageUri)?.use { input ->
+                BitmapFactory.decodeStream(input, null, boundsOpts)
+            }
+            if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return null
+
+            val maxDim = 1024
+            var sampleSize = 1
+            while ((boundsOpts.outWidth / sampleSize) > maxDim * 2 || (boundsOpts.outHeight / sampleSize) > maxDim * 2) {
+                sampleSize *= 2
+            }
+
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            val decoded = resolver.openInputStream(imageUri)?.use { input ->
+                BitmapFactory.decodeStream(input, null, decodeOpts)
+            } ?: return null
+
+            val exifRotation = runCatching {
+                resolver.openInputStream(imageUri)?.use { input ->
+                    when (ExifInterface(input).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                        ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                        ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                        ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                        else -> 0f
+                    }
+                } ?: 0f
+            }.getOrDefault(0f)
+
+            val oriented = if (exifRotation != 0f) {
+                val matrix = Matrix().apply { postRotate(exifRotation) }
+                Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true).also {
+                    if (it !== decoded) decoded.recycle()
+                }
+            } else {
+                decoded
+            }
+
+            val scaled = if (oriented.width > maxDim || oriented.height > maxDim) {
+                val ratio = minOf(maxDim.toFloat() / oriented.width, maxDim.toFloat() / oriented.height)
+                val targetW = (oriented.width * ratio).toInt().coerceAtLeast(1)
+                val targetH = (oriented.height * ratio).toInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(oriented, targetW, targetH, true).also {
+                    if (it !== oriented) oriented.recycle()
+                }
+            } else {
+                oriented
+            }
+
+            val baos = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, 82, baos)
+            var bytes = baos.toByteArray()
+            if (bytes.size > 2_500_000) {
+                baos.reset()
+                scaled.compress(Bitmap.CompressFormat.JPEG, 66, baos)
+                bytes = baos.toByteArray()
+            }
+            scaled.recycle()
+
+            val mediaDir = File(getApplication<Application>().filesDir, "assistiq_media").apply {
+                if (!exists()) mkdirs()
+            }
+            val savedFile = File(mediaDir, "img_${System.currentTimeMillis()}.jpg")
+            savedFile.writeBytes(bytes)
+            if (imageUri.scheme == "file") {
+                imageUri.path?.let { srcPath ->
+                    val cachePrefix = getApplication<Application>().cacheDir.absolutePath
+                    if (srcPath.startsWith(cachePrefix)) {
+                        runCatching { File(srcPath).delete() }
+                    }
+                }
+            }
+            val base64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+            savedFile to base64
+        } catch (e: Exception) {
+            android.util.Log.e("StudyViewModel", "Failed preparing image: ${e.message}", e)
+            null
+        }
+    }
+
     fun clearChatHistory() {
         viewModelScope.launch {
             streamingAiReply.value = null
+            setActiveChatSession(null)
             repository.clearChatHistory()
-            uiMessage.emit(UiMessage("New chat started."))
+            uiMessage.emit(UiMessage("Chat history cleared."))
         }
     }
 

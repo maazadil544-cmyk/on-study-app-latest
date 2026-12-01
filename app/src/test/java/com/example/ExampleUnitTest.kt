@@ -74,6 +74,48 @@ class ExampleUnitTest {
         assertTrue(fastModels.first().contains("flash"))
         assertFalse(fastModels.any { it.contains("3.6") || it.contains("3.7") || it.contains("3.8") })
     }
+
+    @Test
+    fun chatMessageEntity_supportsMultimodalAttachmentsWithSafeDefaults() {
+        val textMsg = com.example.data.local.ChatMessageEntity(
+            text = "What is inertia?",
+            isUser = true
+        )
+        assertNull(textMsg.attachmentPath)
+        assertNull(textMsg.attachmentType)
+
+        val imageMsg = com.example.data.local.ChatMessageEntity(
+            text = "Solve this math question",
+            isUser = true,
+            attachmentPath = "/data/user/0/app/files/assistiq_media/img_1.jpg",
+            attachmentType = "IMAGE"
+        )
+        assertEquals("IMAGE", imageMsg.attachmentType)
+        assertTrue(imageMsg.text.isNotBlank())
+
+        val voiceMsg = com.example.data.local.ChatMessageEntity(
+            sessionId = 3L,
+            text = "Voice message (00:08)",
+            isUser = true,
+            attachmentPath = "/data/user/0/app/files/assistiq_media/voice_1.wav",
+            attachmentType = "AUDIO"
+        )
+        assertEquals("AUDIO", voiceMsg.attachmentType)
+        assertEquals(3L, voiceMsg.sessionId)
+        assertNotNull(voiceMsg.attachmentPath)
+    }
+
+    @Test
+    fun assistIqHistoryLimit_isCappedAtFiveSessions() {
+        assertEquals(5, com.example.data.repository.StudyRepository.MAX_CHAT_HISTORY_SESSIONS)
+        val session = com.example.data.local.ChatSessionEntity(
+            id = 1L,
+            title = "Newton's Laws Revision",
+            preview = "First law of motion states..."
+        )
+        assertEquals("Newton's Laws Revision", session.title)
+        assertTrue(session.updatedAt > 0L)
+    }
 }
 
 

@@ -92,7 +92,7 @@ object AssistIqService {
         .connectionPool(ConnectionPool(5, 5, TimeUnit.MINUTES))
         .connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
-        .writeTimeout(10, TimeUnit.SECONDS)
+        .writeTimeout(25, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
 
@@ -282,6 +282,8 @@ object AssistIqService {
         history: List<ChatTurn>,
         userMessage: String,
         detailedMode: Boolean = false,
+        inlineDataBase64: String? = null,
+        inlineMimeType: String? = null,
         onPartialText: suspend (String) -> Unit
     ): Result<String> = withContext(Dispatchers.IO) {
         val apiKey = getEffectiveApiKey()
@@ -291,7 +293,8 @@ object AssistIqService {
             )
         }
 
-        val modelsToTry = buildModelOrder(detailedMode)
+        val isAudioPayload = inlineMimeType?.startsWith("audio/", ignoreCase = true) == true
+        val modelsToTry = buildModelOrder(detailedMode, isAudioPayload)
         var lastError: Throwable? = null
         var triedDirectFallbackOnce = false
 
@@ -305,13 +308,15 @@ object AssistIqService {
                     userMessage = userMessage,
                     detailedMode = detailedMode,
                     includeThinkingConfig = true,
+                    inlineDataBase64 = inlineDataBase64,
+                    inlineMimeType = inlineMimeType,
                     onPartialText = { partial ->
                         emittedAny = true
                         onPartialText(partial)
                     }
                 )
                 if (attempt.isSuccess) {
-                    cacheWorkingModel(modelName, detailedMode, preferDirect = false)
+                    cacheWorkingModel(modelName, detailedMode, preferDirect = false, isAudioPayload = isAudioPayload)
                     return@withContext attempt
                 }
 
@@ -331,11 +336,13 @@ object AssistIqService {
                         history = history,
                         userMessage = userMessage,
                         detailedMode = detailedMode,
-                        includeThinkingConfig = useThinkingConfig
+                        includeThinkingConfig = useThinkingConfig,
+                        inlineDataBase64 = inlineDataBase64,
+                        inlineMimeType = inlineMimeType
                     )
                     if (directAttempt.isSuccess) {
                         val reply = directAttempt.getOrNull().orEmpty()
-                        cacheWorkingModel(modelName, detailedMode, preferDirect = true)
+                        cacheWorkingModel(modelName, detailedMode, preferDirect = true, isAudioPayload = isAudioPayload)
                         onPartialText(reply)
                         return@withContext directAttempt
                     }
@@ -356,11 +363,13 @@ object AssistIqService {
                     history = history,
                     userMessage = userMessage,
                     detailedMode = detailedMode,
-                    includeThinkingConfig = true
+                    includeThinkingConfig = true,
+                    inlineDataBase64 = inlineDataBase64,
+                    inlineMimeType = inlineMimeType
                 )
                 if (directAttempt.isSuccess) {
                     val reply = directAttempt.getOrNull().orEmpty()
-                    cacheWorkingModel(modelName, detailedMode, preferDirect = true)
+                    cacheWorkingModel(modelName, detailedMode, preferDirect = true, isAudioPayload = isAudioPayload)
                     onPartialText(reply)
                     return@withContext directAttempt
                 }
@@ -372,11 +381,13 @@ object AssistIqService {
                         history = history,
                         userMessage = userMessage,
                         detailedMode = detailedMode,
-                        includeThinkingConfig = false
+                        includeThinkingConfig = false,
+                        inlineDataBase64 = inlineDataBase64,
+                        inlineMimeType = inlineMimeType
                     )
                     if (noThinkAttempt.isSuccess) {
                         val reply = noThinkAttempt.getOrNull().orEmpty()
-                        cacheWorkingModel(modelName, detailedMode, preferDirect = true)
+                        cacheWorkingModel(modelName, detailedMode, preferDirect = true, isAudioPayload = isAudioPayload)
                         onPartialText(reply)
                         return@withContext noThinkAttempt
                     }
@@ -402,11 +413,13 @@ object AssistIqService {
                     history = history,
                     userMessage = userMessage,
                     detailedMode = detailedMode,
-                    includeThinkingConfig = true
+                    includeThinkingConfig = true,
+                    inlineDataBase64 = inlineDataBase64,
+                    inlineMimeType = inlineMimeType
                 )
                 if (attempt.isSuccess) {
                     val reply = attempt.getOrNull().orEmpty()
-                    cacheWorkingModel(modelName, detailedMode, preferDirect = true)
+                    cacheWorkingModel(modelName, detailedMode, preferDirect = true, isAudioPayload = isAudioPayload)
                     onPartialText(reply)
                     return@withContext attempt
                 }
@@ -425,11 +438,13 @@ object AssistIqService {
                     history = history,
                     userMessage = userMessage,
                     detailedMode = detailedMode,
-                    includeThinkingConfig = true
+                    includeThinkingConfig = true,
+                    inlineDataBase64 = inlineDataBase64,
+                    inlineMimeType = inlineMimeType
                 )
                 if (retryAttempt.isSuccess) {
                     val reply = retryAttempt.getOrNull().orEmpty()
-                    cacheWorkingModel(modelName, detailedMode, preferDirect = true)
+                    cacheWorkingModel(modelName, detailedMode, preferDirect = true, isAudioPayload = isAudioPayload)
                     onPartialText(reply)
                     return@withContext retryAttempt
                 }
@@ -453,8 +468,17 @@ object AssistIqService {
         onPartialText = {}
     )
 
-    private fun cacheWorkingModel(modelName: String, detailedMode: Boolean, preferDirect: Boolean) {
+    private fun cacheWorkingModel(
+        modelName: String,
+        detailedMode: Boolean,
+        preferDirect: Boolean,
+        isAudioPayload: Boolean = false
+    ) {
         preferNonStreamingFallback = preferDirect
+        if (isAudioPayload) {
+            prefs?.edit()?.putBoolean(PREF_PREFER_DIRECT, preferDirect)?.apply()
+            return
+        }
         if (detailedMode) {
             cachedWorkingModelDetailed = modelName
             prefs?.edit()
@@ -480,7 +504,10 @@ object AssistIqService {
         }
     }
 
-    private fun buildModelOrder(detailedMode: Boolean): List<String> {
+    private fun buildModelOrder(detailedMode: Boolean, isAudioPayload: Boolean = false): List<String> {
+        if (isAudioPayload) {
+            return listOf("gemini-2.5-flash", "gemini-flash-latest", "gemini-2.5-flash-lite", "gemini-2.0-flash")
+        }
         val base = if (detailedMode) DETAILED_MODELS else FAST_MODELS
         val cached = if (detailedMode) cachedWorkingModelDetailed else cachedWorkingModelFast
         return if (cached != null) {
@@ -527,7 +554,9 @@ object AssistIqService {
         history: List<ChatTurn>,
         userMessage: String,
         detailedMode: Boolean,
-        includeThinkingConfig: Boolean
+        includeThinkingConfig: Boolean,
+        inlineDataBase64: String? = null,
+        inlineMimeType: String? = null
     ): JSONObject {
         val contentsArray = JSONArray()
 
@@ -559,6 +588,14 @@ object AssistIqService {
         contentsArray.put(JSONObject().apply {
             put("role", "user")
             put("parts", JSONArray().apply {
+                if (!inlineDataBase64.isNullOrBlank() && !inlineMimeType.isNullOrBlank()) {
+                    put(JSONObject().apply {
+                        put("inlineData", JSONObject().apply {
+                            put("mimeType", inlineMimeType)
+                            put("data", inlineDataBase64)
+                        })
+                    })
+                }
                 put(JSONObject().put("text", userMessage))
             })
         })
@@ -592,6 +629,8 @@ object AssistIqService {
         userMessage: String,
         detailedMode: Boolean,
         includeThinkingConfig: Boolean,
+        inlineDataBase64: String? = null,
+        inlineMimeType: String? = null,
         onPartialText: suspend (String) -> Unit
     ): Result<String> {
         return try {
@@ -601,7 +640,9 @@ object AssistIqService {
                 history = history,
                 userMessage = userMessage,
                 detailedMode = detailedMode,
-                includeThinkingConfig = includeThinkingConfig
+                includeThinkingConfig = includeThinkingConfig,
+                inlineDataBase64 = inlineDataBase64,
+                inlineMimeType = inlineMimeType
             )
             val mediaType = "application/json; charset=utf-8".toMediaType()
             val requestBody = payload.toString().toRequestBody(mediaType)
@@ -679,7 +720,9 @@ object AssistIqService {
         history: List<ChatTurn>,
         userMessage: String,
         detailedMode: Boolean,
-        includeThinkingConfig: Boolean
+        includeThinkingConfig: Boolean,
+        inlineDataBase64: String? = null,
+        inlineMimeType: String? = null
     ): Result<String> {
         return try {
             val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent?key=$apiKey"
@@ -688,7 +731,9 @@ object AssistIqService {
                 history = history,
                 userMessage = userMessage,
                 detailedMode = detailedMode,
-                includeThinkingConfig = includeThinkingConfig
+                includeThinkingConfig = includeThinkingConfig,
+                inlineDataBase64 = inlineDataBase64,
+                inlineMimeType = inlineMimeType
             )
 
             val mediaType = "application/json; charset=utf-8".toMediaType()

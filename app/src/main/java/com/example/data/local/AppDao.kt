@@ -147,15 +147,42 @@ interface AppDao {
     @Query("DELETE FROM news")
     suspend fun deleteAllNews()
 
-    // --- AssistIQ Chat Messages ---
+    // --- AssistIQ Chat Sessions & Messages (Max 5 sessions stored) ---
+    @Query("SELECT * FROM chat_sessions ORDER BY updatedAt DESC LIMIT :limit")
+    fun getRecentChatSessions(limit: Int = 5): Flow<List<ChatSessionEntity>>
+
+    @Query("SELECT * FROM chat_sessions ORDER BY updatedAt DESC")
+    suspend fun getAllChatSessionsSync(): List<ChatSessionEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertChatSession(session: ChatSessionEntity): Long
+
+    @Query("UPDATE chat_sessions SET preview = :preview, updatedAt = :updatedAt WHERE id = :sessionId")
+    suspend fun updateChatSessionMeta(sessionId: Long, preview: String, updatedAt: Long)
+
+    @Query("DELETE FROM chat_sessions WHERE id = :sessionId")
+    suspend fun deleteChatSessionById(sessionId: Long)
+
+    @Query("DELETE FROM chat_sessions")
+    suspend fun clearAllChatSessions()
+
     @Query("SELECT * FROM chat_messages ORDER BY timestamp ASC")
     fun getAllChatMessages(): Flow<List<ChatMessageEntity>>
+
+    @Query("SELECT * FROM chat_messages WHERE sessionId = :sessionId ORDER BY timestamp ASC")
+    fun getChatMessagesForSession(sessionId: Long): Flow<List<ChatMessageEntity>>
+
+    @Query("SELECT * FROM chat_messages WHERE sessionId = :sessionId ORDER BY timestamp ASC")
+    suspend fun getChatMessagesForSessionSync(sessionId: Long): List<ChatMessageEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertChatMessage(message: ChatMessageEntity): Long
 
     @Query("DELETE FROM chat_messages WHERE id = :id")
     suspend fun deleteChatMessageById(id: Long)
+
+    @Query("DELETE FROM chat_messages WHERE sessionId = :sessionId")
+    suspend fun deleteChatMessagesForSession(sessionId: Long)
 
     @Query("DELETE FROM chat_messages")
     suspend fun clearAllChatMessages()

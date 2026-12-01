@@ -67,7 +67,7 @@ fun HomeScreen(viewModel: StudyViewModel) {
                 viewModel = viewModel,
                 actions = {
                     IconButton(
-                        onClick = { viewModel.navigateTo(Screen.BOOKMARKS) },
+                        onClick = { viewModel.openSaved(0) },
                         modifier = Modifier
                             .padding(end = 4.dp)
                             .size(38.dp)
@@ -77,7 +77,7 @@ fun HomeScreen(viewModel: StudyViewModel) {
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.BookmarkBorder,
-                            contentDescription = "Bookmarks",
+                            contentDescription = "Saved",
                             tint = Slate800,
                             modifier = Modifier.size(20.dp)
                         )
@@ -1100,8 +1100,8 @@ fun GeometricBottomNavigation(
             GeometricNavItem(
                 icon = Icons.Outlined.BookmarkBorder,
                 label = "SAVED",
-                isSelected = currentScreen == Screen.BOOKMARKS,
-                onClick = { viewModel.navigateTo(Screen.BOOKMARKS) },
+                isSelected = currentScreen == Screen.BOOKMARKS || currentScreen == Screen.NOTES,
+                onClick = { viewModel.openSaved(0) },
                 testTag = "bottom_nav_saved",
                 modifier = Modifier.weight(1f)
             )

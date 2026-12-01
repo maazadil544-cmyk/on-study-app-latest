@@ -73,13 +73,26 @@ data class NewsEntity(
     val targetClass: String = "All Classes"
 )
 
+@Entity(tableName = "chat_sessions")
+data class ChatSessionEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0,
+    val title: String,
+    val preview: String = "",
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
 @Entity(tableName = "chat_messages")
 data class ChatMessageEntity(
     @PrimaryKey(autoGenerate = true)
     val id: Long = 0,
+    val sessionId: Long = 0L,
     val text: String,
     val isUser: Boolean,
     val timestamp: Long = System.currentTimeMillis(),
-    val status: String = "SUCCESS" // "SENDING", "SUCCESS", "ERROR"
+    val status: String = "SUCCESS", // "SENDING", "SUCCESS", "ERROR"
+    val attachmentPath: String? = null,
+    val attachmentType: String? = null // "IMAGE", "AUDIO", or null
 )
 

@@ -1,15 +1,22 @@
 package com.example.ui.screens
 
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
+import android.graphics.Rect
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.util.LruCache
+import android.view.PixelCopy
 import android.view.ViewGroup
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
@@ -74,9 +81,12 @@ import com.example.ui.viewmodel.StudyViewModel
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileOutputStream
 import java.util.concurrent.Executors
+import kotlin.coroutines.resume
 
 enum class ReaderDisplayMode {
     GOOGLE_DRIVE_ONLINE,
@@ -193,12 +203,14 @@ fun StudyReaderScreen(viewModel: StudyViewModel) {
     val book by viewModel.activeReaderBook.collectAsStateWithLifecycle()
     val readerTheme by viewModel.readerThemeMode.collectAsStateWithLifecycle()
     val currentPage by viewModel.readerCurrentPage.collectAsStateWithLifecycle()
+    val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
 
     var isFullScreenMode by remember { mutableStateOf(false) }
     var showAddNoteDialog by remember { mutableStateOf(false) }
     var showAddBookmarkDialog by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
+    var isCapturingPageForAi by remember { mutableStateOf(false) }
 
     var webViewInstance by remember { mutableStateOf<WebView?>(null) }
     var isWebLoading by remember { mutableStateOf(true) }
@@ -328,6 +340,74 @@ fun StudyReaderScreen(viewModel: StudyViewModel) {
         ReaderThemeMode.DARK -> Pair(Color(0xFF0F172A), Slate100)
     }
 
+    val shareSpecificPageWithAssistIq: (Int?) -> Unit = { explicitPage ->
+        if (!isOnline) {
+            Toast.makeText(
+                context,
+                "AssistIQ ke sath page share karne ke liye internet connect karein.",
+                Toast.LENGTH_SHORT
+            ).show()
+        } else if (!isCapturingPageForAi) {
+            if (displayMode == ReaderDisplayMode.GOOGLE_DRIVE_ONLINE && isWebLoading && !webErrorOccurred) {
+                Toast.makeText(
+                    context,
+                    "Page abhi load ho raha hai, thora intezar karein.",
+                    Toast.LENGTH_SHORT
+                ).show()
+            } else {
+                isCapturingPageForAi = true
+                scope.launch {
+                    try {
+                        val targetPage = (explicitPage ?: currentPage).coerceIn(1, pdfTotalPages)
+                        var capturedUri: Uri? = null
+                        var pageLabel = "${currentBook.title} (${currentBook.subject}, Class ${currentBook.classLevel})"
+
+                        if (displayMode == ReaderDisplayMode.GOOGLE_DRIVE_ONLINE && explicitPage == null && !webErrorOccurred) {
+                            val webBmp = captureWebViewPageBitmap(context, webViewInstance)
+                            if (webBmp != null) {
+                                capturedUri = saveBitmapToTempPageUri(
+                                    context = context,
+                                    bitmap = webBmp,
+                                    bookId = currentBook.id,
+                                    recycleInput = true
+                                )
+                                pageLabel = "$pageLabel • Active Page"
+                            }
+                        }
+
+                        if (capturedUri == null && pdfRendererSession != null && pdfRendererSession.pageCount > 0) {
+                            val safeIndex = (targetPage - 1).coerceIn(0, pdfRendererSession.pageCount - 1)
+                            val pdfBmp = pdfRendererSession.renderPage(safeIndex)
+                            if (pdfBmp != null) {
+                                capturedUri = saveBitmapToTempPageUri(
+                                    context = context,
+                                    bitmap = pdfBmp,
+                                    bookId = currentBook.id,
+                                    recycleInput = false
+                                )
+                                pageLabel = "$pageLabel • Page $targetPage"
+                            }
+                        }
+
+                        if (capturedUri != null) {
+                            viewModel.openAssistIq(
+                                prompt = null,
+                                imageUri = capturedUri,
+                                pageContextLabel = pageLabel
+                            )
+                        } else {
+                            viewModel.openAssistIq(
+                                prompt = "Mujhe ${currentBook.title} (${currentBook.subject}, Class ${currentBook.classLevel}) ke Page $targetPage ke barey mein help chahiye."
+                            )
+                        }
+                    } finally {
+                        isCapturingPageForAi = false
+                    }
+                }
+            }
+        }
+    }
+
     Scaffold(
         topBar = {
             if (!isFullScreenMode) {
@@ -385,30 +465,37 @@ fun StudyReaderScreen(viewModel: StudyViewModel) {
                         }
                     },
                     actions = {
-                        // 0. Ask AssistIQ AI Study Partner
-                        IconButton(
-                            onClick = {
-                                viewModel.openAssistIq(
-                                    "Mujhe ${currentBook.title} (${currentBook.subject}, Class ${currentBook.classLevel}) ke barey mein help chahiye."
-                                )
-                            },
-                            modifier = Modifier
-                                .size(38.dp)
-                                .testTag("reader_ask_assistiq_btn")
-                        ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = Emerald50,
-                                border = androidx.compose.foundation.BorderStroke(1.dp, Emerald200),
-                                modifier = Modifier.size(32.dp)
+                        // 0. Ask AssistIQ AI Study Partner (visible when online; shares current page)
+                        if (isOnline) {
+                            IconButton(
+                                onClick = { shareSpecificPageWithAssistIq(null) },
+                                enabled = !isCapturingPageForAi,
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .testTag("reader_ask_assistiq_btn")
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Filled.AutoAwesome,
-                                        contentDescription = "Ask AssistIQ",
-                                        tint = Emerald700,
-                                        modifier = Modifier.size(17.dp)
-                                    )
+                                Surface(
+                                    shape = CircleShape,
+                                    color = Emerald50,
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, Emerald200),
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        if (isCapturingPageForAi) {
+                                            CircularProgressIndicator(
+                                                color = Emerald700,
+                                                strokeWidth = 2.dp,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Filled.AutoAwesome,
+                                                contentDescription = "Share Page with AssistIQ",
+                                                tint = Emerald700,
+                                                modifier = Modifier.size(17.dp)
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -981,8 +1068,27 @@ fun StudyReaderScreen(viewModel: StudyViewModel) {
                                             )
                                             Row(
                                                 verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                                             ) {
+                                                if (isOnline) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(32.dp)
+                                                            .clip(CircleShape)
+                                                            .clickable {
+                                                                viewModel.setReaderPage(pageNum)
+                                                                shareSpecificPageWithAssistIq(pageNum)
+                                                            },
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Filled.AutoAwesome,
+                                                            contentDescription = "Ask AssistIQ about Page $pageNum",
+                                                            tint = Emerald700,
+                                                            modifier = Modifier.size(17.dp)
+                                                        )
+                                                    }
+                                                }
                                                 Icon(
                                                     imageVector = Icons.Outlined.EditNote,
                                                     contentDescription = "Note on Page $pageNum",
@@ -1195,6 +1301,30 @@ fun StudyReaderScreen(viewModel: StudyViewModel) {
                                     tint = Color.White,
                                     modifier = Modifier.size(18.dp)
                                 )
+                            }
+                        }
+
+                        // Quick AssistIQ Page Share (when online)
+                        if (isOnline) {
+                            IconButton(
+                                onClick = { shareSpecificPageWithAssistIq(null) },
+                                enabled = !isCapturingPageForAi,
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                if (isCapturingPageForAi) {
+                                    CircularProgressIndicator(
+                                        color = Emerald400,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Filled.AutoAwesome,
+                                        contentDescription = "Share Page with AssistIQ",
+                                        tint = Emerald400,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                             }
                         }
 
@@ -1793,5 +1923,134 @@ fun ThemeOptionButton(
                 )
             )
         }
+    }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+private fun isBitmapMostlyUniform(bmp: Bitmap): Boolean {
+    val w = bmp.width
+    val h = bmp.height
+    if (w < 8 || h < 8) return true
+    val firstPixel = bmp.getPixel(w / 2, h / 2)
+    val r0 = AndroidColor.red(firstPixel)
+    val g0 = AndroidColor.green(firstPixel)
+    val b0 = AndroidColor.blue(firstPixel)
+
+    for (xi in 1..7) {
+        val x = (w * xi) / 8
+        for (yi in 1..7) {
+            val y = (h * yi) / 8
+            val px = bmp.getPixel(x, y)
+            val diff = kotlin.math.abs(AndroidColor.red(px) - r0) +
+                kotlin.math.abs(AndroidColor.green(px) - g0) +
+                kotlin.math.abs(AndroidColor.blue(px) - b0)
+            if (diff > 24) return false
+        }
+    }
+    return true
+}
+
+private suspend fun captureWebViewPageBitmap(
+    context: Context,
+    webView: WebView?
+): Bitmap? {
+    val wv = webView ?: return null
+    if (wv.width <= 0 || wv.height <= 0) return null
+
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        val window = context.findActivity()?.window
+        if (window != null && wv.isAttachedToWindow) {
+            val location = IntArray(2)
+            wv.getLocationInWindow(location)
+            val rect = Rect(
+                location[0].coerceAtLeast(0),
+                location[1].coerceAtLeast(0),
+                (location[0] + wv.width).coerceAtLeast(1),
+                (location[1] + wv.height).coerceAtLeast(1)
+            )
+            if (rect.width() > 0 && rect.height() > 0) {
+                val pixelCopyBmp = runCatching {
+                    val bmp = Bitmap.createBitmap(rect.width(), rect.height(), Bitmap.Config.ARGB_8888)
+                    val copied = suspendCancellableCoroutine<Boolean> { cont ->
+                        try {
+                            PixelCopy.request(
+                                window,
+                                rect,
+                                bmp,
+                                { result ->
+                                    if (cont.isActive) {
+                                        cont.resume(result == PixelCopy.SUCCESS)
+                                    }
+                                },
+                                Handler(Looper.getMainLooper())
+                            )
+                        } catch (_: Throwable) {
+                            if (cont.isActive) cont.resume(false)
+                        }
+                    }
+                    if (copied && !isBitmapMostlyUniform(bmp)) {
+                        bmp
+                    } else {
+                        bmp.recycle()
+                        null
+                    }
+                }.getOrNull()
+                if (pixelCopyBmp != null) return pixelCopyBmp
+            }
+        }
+    }
+
+    return runCatching {
+        val bmp = Bitmap.createBitmap(wv.width, wv.height, Bitmap.Config.ARGB_8888)
+        bmp.eraseColor(AndroidColor.WHITE)
+        val canvas = Canvas(bmp)
+        wv.draw(canvas)
+        if (!isBitmapMostlyUniform(bmp)) {
+            bmp
+        } else {
+            bmp.recycle()
+            null
+        }
+    }.getOrNull()
+}
+
+private suspend fun saveBitmapToTempPageUri(
+    context: Context,
+    bitmap: Bitmap,
+    bookId: Long,
+    recycleInput: Boolean
+): Uri? = withContext(Dispatchers.IO) {
+    try {
+        val maxDim = 1280
+        val working = if (bitmap.width > maxDim || bitmap.height > maxDim) {
+            val ratio = minOf(maxDim.toFloat() / bitmap.width, maxDim.toFloat() / bitmap.height)
+            val tw = (bitmap.width * ratio).toInt().coerceAtLeast(1)
+            val th = (bitmap.height * ratio).toInt().coerceAtLeast(1)
+            Bitmap.createScaledBitmap(bitmap, tw, th, true)
+        } else {
+            bitmap
+        }
+
+        val outFile = File(context.cacheDir, "assistiq_page_${bookId}_${System.currentTimeMillis()}.jpg")
+        FileOutputStream(outFile).use { fos ->
+            working.compress(Bitmap.CompressFormat.JPEG, 86, fos)
+        }
+        if (working !== bitmap) {
+            working.recycle()
+        }
+        if (recycleInput && !bitmap.isRecycled) {
+            bitmap.recycle()
+        }
+        Uri.fromFile(outFile)
+    } catch (_: Exception) {
+        if (recycleInput && !bitmap.isRecycled) {
+            runCatching { bitmap.recycle() }
+        }
+        null
     }
 }

@@ -171,31 +171,34 @@ fun MoreBottomSheet(
     viewModel: StudyViewModel,
     onDismiss: () -> Unit
 ) {
-    val unreadNewsCount by viewModel.unreadNewsCount.collectAsStateWithLifecycle()
+    val isAdmin by viewModel.isAdminLoggedIn.collectAsStateWithLifecycle()
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = Color.White,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 8.dp)
+                .padding(horizontal = 18.dp, vertical = 6.dp)
         ) {
-            // Header
+            // Compact Clean Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     Box(
                         modifier = Modifier
-                            .size(42.dp)
-                            .clip(RoundedCornerShape(14.dp))
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(10.dp))
                             .background(Emerald600),
                         contentAlignment = Alignment.Center
                     ) {
@@ -203,150 +206,103 @@ fun MoreBottomSheet(
                             imageVector = Icons.Default.AutoStories,
                             contentDescription = null,
                             tint = Color.White,
-                            modifier = Modifier.size(22.dp)
+                            modifier = Modifier.size(19.dp)
                         )
                     }
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column {
-                        Text(
-                            text = "ON Study Hub",
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                fontWeight = FontWeight.Bold,
-                                color = Slate900,
-                                fontSize = 17.sp
-                            )
+                    Text(
+                        text = "More Options",
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = FontWeight.Bold,
+                            color = Slate900,
+                            fontSize = 17.sp
                         )
-                        Text(
-                            text = "Study Tools & Management",
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                color = Slate600,
-                                fontSize = 12.sp
-                            )
-                        )
-                    }
+                    )
                 }
 
                 IconButton(
                     onClick = onDismiss,
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(40.dp)
                         .clip(CircleShape)
                         .background(Slate100)
                 ) {
-                    Icon(imageVector = Icons.Default.Close, contentDescription = "Close", tint = Slate700, modifier = Modifier.size(18.dp))
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Close",
+                        tint = Slate700,
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
             }
 
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
-            // The Main Menu options:
-            MoreMenuItem(
-                title = "AssistIQ (AI Study Partner)",
-                subtitle = "Hi! AssistIQ online hai • Instant solutions & paper tips",
-                icon = Icons.Filled.AutoAwesome,
-                badgeColor = Emerald600,
-                containerBg = Emerald50,
-                testTag = "more_menu_assistiq",
-                onClick = {
-                    onDismiss()
-                    viewModel.openAssistIq()
-                }
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            MoreMenuItem(
-                title = "General Books Library",
-                subtitle = "English Grammar, Health Care & First Aid, GK, Science",
-                icon = Icons.Outlined.AutoStories,
-                badgeColor = Color(0xFF0D9488),
-                containerBg = Color(0xFFF0FDFA),
-                testTag = "more_menu_general_books",
-                onClick = {
-                    onDismiss()
-                    viewModel.openGeneralBooks()
-                }
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            MoreMenuItem(
-                title = "Bookmarks",
-                subtitle = "Saved books & bookmarked study pages",
-                icon = Icons.Outlined.BookmarkBorder,
-                badgeColor = ProvinceKpkBlue,
-                containerBg = ProvinceKpkBlueBg,
-                testTag = "more_menu_bookmarks",
-                onClick = {
-                    onDismiss()
-                    viewModel.navigateTo(Screen.BOOKMARKS)
-                }
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            MoreMenuItem(
-                title = "Student Notes",
-                subtitle = "Write, edit, and organize chapter notes",
-                icon = Icons.Outlined.EditNote,
-                badgeColor = Emerald600,
-                containerBg = Emerald50,
-                testTag = "more_menu_notes",
-                onClick = {
-                    onDismiss()
-                    viewModel.navigateTo(Screen.NOTES)
-                }
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            MoreMenuItem(
-                title = "Board News & Updates",
-                subtitle = "Date sheets, syllabus updates, new guides",
-                icon = Icons.Outlined.Campaign,
-                badgeColor = ProvinceBalochistanOrange,
-                containerBg = ProvinceBalochistanOrangeBg,
-                testTag = "more_menu_news",
-                badgeNumber = unreadNewsCount,
-                onClick = {
-                    onDismiss()
-                    viewModel.navigateTo(Screen.NEWS)
-                }
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            MoreMenuItem(
-                title = "Settings & Storage",
-                subtitle = "Offline downloaded files manager, cloud sync & cache",
-                icon = Icons.Outlined.Settings,
-                badgeColor = ProvinceSindhPurple,
-                containerBg = ProvinceSindhPurpleBg,
-                testTag = "more_menu_settings",
-                onClick = {
-                    onDismiss()
-                    viewModel.navigateTo(Screen.SETTINGS)
-                }
-            )
-
-            val isAdmin by viewModel.isAdminLoggedIn.collectAsStateWithLifecycle()
-            if (isAdmin) {
-                Spacer(modifier = Modifier.height(10.dp))
+            // Clean, concise menu items (no extra detail subtitles, no News option, unified Saved)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 MoreMenuItem(
-                    title = "Admin Dashboard",
-                    subtitle = "Content management: Books, guides, and notifications",
-                    icon = Icons.Default.AdminPanelSettings,
-                    badgeColor = Emerald700,
-                    containerBg = Emerald50,
-                    testTag = "more_menu_admin_portal",
+                    title = "AssistIQ",
+                    icon = Icons.Filled.AutoAwesome,
+                    accentColor = Emerald600,
+                    iconBg = Emerald50,
+                    testTag = "more_menu_assistiq",
                     onClick = {
                         onDismiss()
-                        viewModel.navigateTo(Screen.ADMIN_PANEL)
+                        viewModel.openAssistIq()
                     }
                 )
+
+                MoreMenuItem(
+                    title = "General Books",
+                    icon = Icons.Outlined.AutoStories,
+                    accentColor = Color(0xFF0D9488),
+                    iconBg = Color(0xFFF0FDFA),
+                    testTag = "more_menu_general_books",
+                    onClick = {
+                        onDismiss()
+                        viewModel.openGeneralBooks()
+                    }
+                )
+
+                MoreMenuItem(
+                    title = "Saved",
+                    icon = Icons.Outlined.Bookmarks,
+                    accentColor = ProvinceKpkBlue,
+                    iconBg = ProvinceKpkBlueBg,
+                    testTag = "more_menu_bookmarks",
+                    onClick = {
+                        onDismiss()
+                        viewModel.openSaved(0)
+                    }
+                )
+
+                MoreMenuItem(
+                    title = "Settings & Storage",
+                    icon = Icons.Outlined.Settings,
+                    accentColor = ProvinceSindhPurple,
+                    iconBg = ProvinceSindhPurpleBg,
+                    testTag = "more_menu_settings",
+                    onClick = {
+                        onDismiss()
+                        viewModel.navigateTo(Screen.SETTINGS)
+                    }
+                )
+
+                if (isAdmin) {
+                    MoreMenuItem(
+                        title = "Admin Dashboard",
+                        icon = Icons.Default.AdminPanelSettings,
+                        accentColor = Emerald700,
+                        iconBg = Emerald50,
+                        testTag = "more_menu_admin_portal",
+                        onClick = {
+                            onDismiss()
+                            viewModel.navigateTo(Screen.ADMIN_PANEL)
+                        }
+                    )
+                }
             }
 
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(18.dp))
         }
     }
 }
@@ -354,84 +310,58 @@ fun MoreBottomSheet(
 @Composable
 fun MoreMenuItem(
     title: String,
-    subtitle: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
-    badgeColor: Color,
-    containerBg: Color,
+    accentColor: Color,
+    iconBg: Color,
     testTag: String,
-    badgeNumber: Int = 0,
     onClick: () -> Unit
 ) {
     Surface(
         onClick = onClick,
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 54.dp)
             .testTag(testTag),
-        shape = RoundedCornerShape(20.dp),
-        color = containerBg,
-        border = androidx.compose.foundation.BorderStroke(1.5.dp, badgeColor.copy(alpha = 0.2f))
+        shape = RoundedCornerShape(14.dp),
+        color = Slate50,
+        border = androidx.compose.foundation.BorderStroke(1.dp, Slate200)
     ) {
         Row(
             modifier = Modifier
-                .padding(horizontal = 16.dp, vertical = 14.dp)
+                .padding(horizontal = 14.dp, vertical = 10.dp)
                 .fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(badgeColor),
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(iconBg),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = title,
-                    tint = Color.White,
-                    modifier = Modifier.size(22.dp)
+                    tint = accentColor,
+                    modifier = Modifier.size(20.dp)
                 )
             }
-            Spacer(modifier = Modifier.width(14.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 15.sp,
-                            color = Slate900
-                        )
-                    )
-                    if (badgeNumber > 0) {
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Surface(
-                            color = Color(0xFFEF4444),
-                            shape = CircleShape
-                        ) {
-                            Text(
-                                text = if (badgeNumber > 9) "9+ NEW" else "$badgeNumber NEW",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 9.sp
-                                ),
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-                }
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        color = Slate600,
-                        fontSize = 12.sp
-                    )
-                )
-            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 15.sp,
+                    color = Slate900
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
             Icon(
                 imageVector = Icons.Default.ChevronRight,
                 contentDescription = null,
-                tint = badgeColor,
+                tint = Slate400,
                 modifier = Modifier.size(20.dp)
             )
         }

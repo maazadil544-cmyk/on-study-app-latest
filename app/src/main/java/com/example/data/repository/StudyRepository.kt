@@ -563,30 +563,96 @@ class StudyRepository(
         firebaseManager.deleteNews(id)
     }
 
-    // --- AssistIQ Chat Methods ---
+    // --- AssistIQ Chat Methods (Max 5 Recent Sessions for Low Memory & Fast Performance) ---
+    companion object {
+        const val MAX_CHAT_HISTORY_SESSIONS = 5
+    }
+
     fun getAllChatMessages(): Flow<List<ChatMessageEntity>> = dao.getAllChatMessages()
 
+    fun getRecentChatSessions(): Flow<List<ChatSessionEntity>> =
+        dao.getRecentChatSessions(MAX_CHAT_HISTORY_SESSIONS)
+
+    fun getChatMessagesForSession(sessionId: Long): Flow<List<ChatMessageEntity>> =
+        dao.getChatMessagesForSession(sessionId)
+
     suspend fun initializeChatWelcomeIfNeeded() = withContext(Dispatchers.IO) {
-        val count = dao.getChatMessageCount()
-        if (count == 0) {
-            dao.insertChatMessage(
-                ChatMessageEntity(
-                    text = "Hi! AssistIQ online hai.\n\nMain aapka smart AI study assistant hoon. Kisi bhi subject ka question, numerical problem, science concept, formula ya study tips poochiye — main step-by-step samjha doonga!",
-                    isUser = false,
-                    status = "SUCCESS"
-                )
-            )
+        // Hero Empty State is rendered when activeChatSessionId is null.
+        // Keep DB clean without inserting static welcome rows.
+    }
+
+    private fun buildCleanSessionTitle(rawText: String): String {
+        val cleaned = rawText
+            .replace("\n", " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        return when {
+            cleaned.isBlank() -> "New Study Chat"
+            cleaned.length <= 44 -> cleaned
+            else -> cleaned.take(41).trimEnd() + "..."
         }
+    }
+
+    suspend fun ensureChatSession(existingSessionId: Long?, seedText: String): Long = withContext(Dispatchers.IO) {
+        if (existingSessionId != null && existingSessionId > 0L) {
+            val all = dao.getAllChatSessionsSync()
+            if (all.any { it.id == existingSessionId }) {
+                return@withContext existingSessionId
+            }
+        }
+        val now = System.currentTimeMillis()
+        val title = buildCleanSessionTitle(seedText)
+        val newId = dao.insertChatSession(
+            ChatSessionEntity(
+                title = title,
+                preview = title,
+                createdAt = now,
+                updatedAt = now
+            )
+        )
+        pruneExcessChatSessions()
+        newId
+    }
+
+    private suspend fun pruneExcessChatSessions() {
+        val sessions = dao.getAllChatSessionsSync() // sorted by updatedAt DESC
+        if (sessions.size > MAX_CHAT_HISTORY_SESSIONS) {
+            val toDelete = sessions.drop(MAX_CHAT_HISTORY_SESSIONS)
+            for (oldSession in toDelete) {
+                deleteSessionInternal(oldSession.id)
+            }
+        }
+    }
+
+    private suspend fun deleteSessionInternal(sessionId: Long) {
+        try {
+            val sessionMessages = dao.getChatMessagesForSessionSync(sessionId)
+            sessionMessages.forEach { msg ->
+                msg.attachmentPath?.let { path ->
+                    runCatching { File(path).delete() }
+                }
+            }
+        } catch (e: Exception) {
+            android.util.Log.w("StudyRepository", "Media cleanup skipped for session $sessionId: ${e.message}")
+        }
+        dao.deleteChatMessagesForSession(sessionId)
+        dao.deleteChatSessionById(sessionId)
+    }
+
+    suspend fun deleteChatSession(sessionId: Long) = withContext(Dispatchers.IO) {
+        deleteSessionInternal(sessionId)
     }
 
     suspend fun sendChatMessage(
         userText: String,
         history: List<ChatMessageEntity>,
-        detailedMode: Boolean = false
+        detailedMode: Boolean = false,
+        sessionId: Long = 0L
     ): Result<String> = sendChatMessageStreaming(
         userText = userText,
         history = history,
         detailedMode = detailedMode,
+        sessionId = sessionId,
         onChunk = {}
     )
 
@@ -594,16 +660,40 @@ class StudyRepository(
         userText: String,
         history: List<ChatMessageEntity>,
         detailedMode: Boolean = false,
+        sessionId: Long = 0L,
+        attachmentPath: String? = null,
+        attachmentType: String? = null,
+        inlineDataBase64: String? = null,
+        inlineMimeType: String? = null,
+        aiPromptOverride: String? = null,
+        saveUserMessage: Boolean = true,
         onChunk: suspend (String) -> Unit
     ): Result<String> = withContext(Dispatchers.IO) {
-        // Save user message in local Room DB immediately
-        dao.insertChatMessage(
-            ChatMessageEntity(
-                text = userText,
-                isUser = true,
-                status = "SUCCESS"
+        val resolvedSessionId = if (sessionId > 0L) {
+            sessionId
+        } else {
+            ensureChatSession(null, userText)
+        }
+
+        if (saveUserMessage) {
+            dao.insertChatMessage(
+                ChatMessageEntity(
+                    sessionId = resolvedSessionId,
+                    text = userText,
+                    isUser = true,
+                    status = "SUCCESS",
+                    attachmentPath = attachmentPath,
+                    attachmentType = attachmentType
+                )
             )
-        )
+            dao.updateChatSessionMeta(
+                sessionId = resolvedSessionId,
+                preview = userText.replace("\n", " ").take(80),
+                updatedAt = System.currentTimeMillis()
+            )
+        }
+
+        val promptForModel = aiPromptOverride ?: userText
 
         // Exclude failed error bubbles and boilerplate welcome message for lean, fast payloads
         val turns = history
@@ -618,8 +708,10 @@ class StudyRepository(
 
         var result = com.example.data.remote.AssistIqService.sendMessageStreaming(
             history = turns,
-            userMessage = userText,
+            userMessage = promptForModel,
             detailedMode = detailedMode,
+            inlineDataBase64 = inlineDataBase64,
+            inlineMimeType = inlineMimeType,
             onPartialText = onChunk
         )
 
@@ -632,8 +724,10 @@ class StudyRepository(
                 com.example.data.remote.AssistIqService.setDynamicApiKey(freshKey)
                 result = com.example.data.remote.AssistIqService.sendMessageStreaming(
                     history = turns,
-                    userMessage = userText,
+                    userMessage = promptForModel,
                     detailedMode = detailedMode,
+                    inlineDataBase64 = inlineDataBase64,
+                    inlineMimeType = inlineMimeType,
                     onPartialText = onChunk
                 )
             }
@@ -643,15 +737,25 @@ class StudyRepository(
             val replyText = result.getOrNull().orEmpty()
             dao.insertChatMessage(
                 ChatMessageEntity(
+                    sessionId = resolvedSessionId,
                     text = replyText,
                     isUser = false,
                     status = "SUCCESS"
                 )
             )
+            val cleanPreview = replyText.replace("#", "").replace("*", "").replace("\n", " ").trim().take(80)
+            if (cleanPreview.isNotBlank()) {
+                dao.updateChatSessionMeta(
+                    sessionId = resolvedSessionId,
+                    preview = cleanPreview,
+                    updatedAt = System.currentTimeMillis()
+                )
+            }
         } else {
             val errorMsg = result.exceptionOrNull()?.message ?: "Network error"
             dao.insertChatMessage(
                 ChatMessageEntity(
+                    sessionId = resolvedSessionId,
                     text = "⚠️ AssistIQ response nahi la saka: $errorMsg\n\nBaraye meharbani connection check karein ya dobara koshish karein.",
                     isUser = false,
                     status = "ERROR"
@@ -663,7 +767,15 @@ class StudyRepository(
 
     suspend fun clearChatHistory() = withContext(Dispatchers.IO) {
         dao.clearAllChatMessages()
-        initializeChatWelcomeIfNeeded()
+        dao.clearAllChatSessions()
+        try {
+            val mediaDir = File(context.filesDir, "assistiq_media")
+            if (mediaDir.exists()) {
+                mediaDir.listFiles()?.forEach { it.delete() }
+            }
+        } catch (e: Exception) {
+            android.util.Log.w("StudyRepository", "Failed cleaning assistiq_media: ${e.message}")
+        }
     }
 
     suspend fun updateRemoteGeminiApiKey(key: String): Boolean = withContext(Dispatchers.IO) {
